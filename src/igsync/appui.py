@@ -23,6 +23,7 @@ from .engine import Engine
 from .errors import SyncError
 from .lock import ProcessLock
 from .media_scan import MediaScanner
+from .progress import ProgressReporter
 from .pyicloud_backend import PyiCloudBackend
 from .state import State
 from .webui import (
@@ -61,6 +62,7 @@ class SyncController:
         self._finished_at: str | None = None
         self._last_result: dict[str, Any] | None = None
         self._last_error: str | None = None
+        self._progress = ProgressReporter()
         self._logs: deque[dict[str, Any]] = deque(maxlen=800)
         self._log_seq = 0
         self._install_log_sink()
@@ -107,6 +109,7 @@ class SyncController:
                 "last_result": self._last_result,
                 "last_error": self._last_error,
                 "logs_next": self._log_seq,
+                "progress": self._progress.snapshot(),
             }
 
     def start(self, kind: str) -> dict[str, Any]:
@@ -123,6 +126,7 @@ class SyncController:
             self._finished_at = None
             self._last_result = None
             self._last_error = None
+            self._progress.reset()
             thread = threading.Thread(
                 target=self._run,
                 args=(kind,),
@@ -183,6 +187,7 @@ class SyncController:
                     backend,
                     media_scanner=self._media_scanner_factory(config),
                     log=logging.getLogger("igsync.engine"),
+                    progress=self._progress,
                 )
                 if kind == "plan":
                     payload = asdict(engine.plan_once())
@@ -208,6 +213,10 @@ class SyncController:
                 self._finished_at = _iso_now()
                 self._thread = None
                 self._job_slot.release()
+            try:
+                self._progress.report(phase="verify", done=True)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 class AppWebApp(LoginWebApp):
@@ -612,8 +621,16 @@ button.busy { background:var(--muted); }
                  transition:width .4s ease; }
 #progress.busy .bar { width:38%; animation:slide 1.6s ease-in-out infinite; }
 @keyframes slide { 0% { margin-left:-38%; } 100% { margin-left:100%; } }
-#progress .meta { display:flex; justify-content:space-between; gap:8px; margin-top:6px;
-                  font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+#progress .p-head, #progress .p-foot {
+  display:flex; justify-content:space-between; gap:10px; align-items:baseline;
+  font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+#progress .p-head { margin-bottom:6px; }
+#progress .p-head span:first-child { font-weight:700; color:var(--text); font-size:13px; }
+#progress .p-file { margin-top:6px; font-size:12px; color:var(--muted);
+  font-family:ui-monospace,Menlo,Consolas,monospace;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#progress .p-foot { margin-top:4px; }
+#progress .p-foot .warn { color:var(--warn); font-weight:600; }
 
 /* 单选项 + 联动说明 */
 .radio-item { display:block; padding:10px 2px; border-bottom:1px dashed var(--line); }
@@ -776,8 +793,16 @@ code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
       <div class="chip"><span>当前任务</span><b class="small" id="s-mode">…</b></div>
     </div>
     <div id="progress" hidden>
+      <div class="p-head">
+        <span id="progress-text">准备中…</span>
+        <span id="progress-count"></span>
+      </div>
       <div class="track"><div class="bar" id="progress-bar"></div></div>
-      <div class="meta"><span id="progress-text">准备中…</span><span id="progress-sub"></span></div>
+      <div class="p-file" id="progress-file"></div>
+      <div class="p-foot">
+        <span id="progress-rate"></span>
+        <span id="progress-retry"></span>
+      </div>
     </div>
   </section>
 
@@ -945,6 +970,8 @@ function validateFree() {
   const v = Number(raw);
   const availMb = (statusData && statusData.space)
     ? Math.floor(statusData.space.free / 1048576) : null;
+  // 硬错误只有格式问题；2048 下限与超出可用空间是警告，允许保存，
+  // 否则小空间设备会被卡死无法保存任何设置。
   let err = "";
   if (raw === "") err = "请填写保留空间";
   else if (!Number.isInteger(v) || v < 0) err = "请输入非负整数";
@@ -998,6 +1025,48 @@ function renderDirList(lines, badSet) {
   }
 }
 
+const PHASE_NAMES = {scan:"扫描中", upload:"上传中", download:"下载中", verify:"校验中"};
+
+function fmtRate(bps) {
+  if (!bps || bps <= 0) return "";
+  return fmtBytes(bps) + "/s";
+}
+
+function renderProgress(d) {
+  const pr = d.progress || {};
+  $("progress-text").textContent = PHASE_NAMES[pr.phase] || (modeNamesOf(d) || "运行中");
+
+  // 计数优先，其次按字节
+  let ratio = null;
+  if (pr.total) {
+    $("progress-count").textContent = (pr.current || 0) + " / " + pr.total;
+    ratio = (pr.current || 0) / pr.total;
+  } else if (pr.bytes_total) {
+    $("progress-count").textContent =
+      fmtBytes(pr.bytes_done || 0) + " / " + fmtBytes(pr.bytes_total);
+    ratio = (pr.bytes_done || 0) / pr.bytes_total;
+  } else {
+    $("progress-count").textContent = "";
+  }
+  const bar = $("progress-bar");
+  if (ratio === null) { bar.style.width = "38%"; }
+  else { bar.style.width = Math.max(2, Math.min(100, ratio * 100)).toFixed(1) + "%"; }
+
+  $("progress-file").textContent = pr.filename || "";
+  $("progress-rate").textContent = fmtRate(pr.speed_bps);
+
+  const retry = $("progress-retry");
+  const parts = [];
+  if (pr.retry_count) parts.push("重试 " + pr.retry_count + " 次");
+  if (pr.backoff_sec) parts.push("退避 " + Math.ceil(pr.backoff_sec) + "s");
+  retry.textContent = parts.join(" · ");
+  retry.className = parts.length ? "warn" : "";
+}
+
+function modeNamesOf(d) {
+  return {idle:"空闲", plan:"扫描中", sync:"同步中", auto:"自动同步运行中"}[d.mode] || "";
+}
+
 function renderStatus(d) {
   statusData = d;
   const c = d.counts || {}, cfg = d.config || {};
@@ -1031,11 +1100,7 @@ function renderStatus(d) {
   const insufficient = !!(d.last_result && d.last_result.space_ok === false);
   $("progress").hidden = !d.busy;
   $("progress").classList.toggle("busy", !!d.busy);
-  if (d.busy) {
-    $("progress-text").textContent = modeNames[d.mode] || "运行中";
-    $("progress-sub").textContent = d.started_at
-      ? "开始 " + d.started_at.slice(11, 19) : "";
-  }
+  if (d.busy) renderProgress(d);
 
   $("gate-hint").hidden = logged || insufficient;
   if (!logged) $("gate-hint").textContent = "请先登录 Apple 账号";

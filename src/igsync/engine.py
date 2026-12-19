@@ -24,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from .config import Config
 from .errors import AuthRequiredError, BackendError
@@ -40,6 +40,7 @@ from .media import (
     sanitize_filename,
 )
 from .models import RemoteAsset, UploadResult
+from .progress import ProgressReporter, SpeedMeter
 from .state import LocalFile, PendingRemoteResource, State
 
 logger = logging.getLogger(__name__)
@@ -162,6 +163,7 @@ class Engine:
         clock: Callable[[], float] = time.time,
         media_scanner: Callable[[list[Path]], None] | None = None,
         log: logging.Logger | None = None,
+        progress: ProgressReporter | None = None,
     ) -> None:
         self.config = config
         self.state = state
@@ -175,6 +177,16 @@ class Engine:
         self.state_dir = Path(config.state_dir)
         self.cookie_dir = Path(config.cookie_dir) if config.cookie_dir else None
         self._last_space_warning_at = float("-inf")
+        self._progress = progress or ProgressReporter()
+        self._speed = SpeedMeter(clock)
+
+    def _report(self, **kwargs: Any) -> None:
+        """Record progress; reporting must never break a sync."""
+
+        try:
+            self._progress.report(**kwargs)
+        except Exception:  # noqa: BLE001 - progress is advisory only
+            pass
 
     # ---- path helpers --------------------------------------------------
     def _is_within(self, path: Path, root: Path) -> bool:
@@ -258,6 +270,7 @@ class Engine:
     # ---- local scanning ------------------------------------------------
     def scan_local(self) -> SyncStats:
         stats = SyncStats()
+        self._report(phase="scan", current=0, filename=None)
         now_epoch = self.clock()
         now = _utc_now(now_epoch)
         active_roots: set[Path] = set()
@@ -290,6 +303,12 @@ class Engine:
                     if path.is_symlink():
                         continue
                     stats.scanned_local += 1
+                    if stats.scanned_local % 25 == 0:
+                        self._report(
+                            phase="scan",
+                            current=stats.scanned_local,
+                            filename=name,
+                        )
                     try:
                         stat = path.stat()
                     except OSError:
@@ -379,6 +398,7 @@ class Engine:
     # ---- remote refresh ------------------------------------------------
     def refresh_remote(self) -> SyncStats:
         stats = SyncStats()
+        self._report(phase="scan", filename="iCloud 索引")
         now = _utc_now(self.clock())
         initialized = self.state.meta_get("remote_initialized") == "1"
         if not initialized:
@@ -492,7 +512,25 @@ class Engine:
         local_index = self._local_variant_index()
         scan_paths: list[Path] = []
 
-        for item in pending:
+        total_pending = len(pending)
+        total_bytes = sum((item.size or 0) for item in pending)
+        done_bytes = 0
+        self._speed.reset(0)
+        self._report(
+            phase="download", current=0, total=total_pending,
+            bytes_done=0, bytes_total=total_bytes,
+        )
+        for index, item in enumerate(pending, start=1):
+            self._report(
+                phase="download",
+                current=index,
+                total=total_pending,
+                filename=item.filename,
+                bytes_done=done_bytes,
+                bytes_total=total_bytes,
+                speed_bps=self._speed.bps(done_bytes),
+            )
+            done_bytes += item.size or 0
             if self.state.has_link(item.asset_id, item.role):
                 continue
             row = None
@@ -553,6 +591,7 @@ class Engine:
         self.temp_dir.mkdir(parents=True, exist_ok=True)
         suffix = Path(item.filename).suffix if item.filename else ".part"
         temp_path = self.temp_dir / f"igsync-{uuid.uuid4().hex}{suffix}"
+        self._report(phase="verify", filename=item.filename)
         try:
             self.backend.download(item.asset_id, item.resource_key, temp_path)
             if not temp_path.is_file():
@@ -677,11 +716,21 @@ class Engine:
         remote_index = self._remote_fingerprint_index()
         pending = self.state.list_unsynced_local()
         if not pending:
+            self._report(phase="upload", current=0, total=0)
             return stats
         now_dt = _utc_dt(self.clock())
         now = now_dt.isoformat()
 
-        for row in pending:
+        total_pending = len(pending)
+        self._report(phase="upload", current=0, total=total_pending)
+        for index, row in enumerate(pending, start=1):
+            self._report(
+                phase="upload",
+                current=index,
+                total=total_pending,
+                filename=Path(row.path).name,
+                retry_count=row.upload_attempts or None,
+            )
             hashes = row.content_hashes()
             if hashes is None or row.sha256 is None:
                 continue
@@ -837,6 +886,7 @@ class Engine:
         stats.add(self.reconcile_remote())
         stats.add(self.reconcile_local())
         self.state.meta_set("last_sync_at", _utc_now(self.clock()))
+        self._report(phase="verify", done=True)
         return stats
 
     def plan_once(self) -> PlanStats:
@@ -897,6 +947,7 @@ class Engine:
                 0, plan.available_bytes - self.config.min_free_bytes
             )
         self.log.info("plan: %s", plan.summary())
+        self._report(phase="scan", done=True)
         return plan
 
     def _run_local_cycle(self) -> SyncStats:

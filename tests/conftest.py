@@ -34,6 +34,7 @@ def make_harness(
     download_since_days: float | None = None,
     min_free_bytes: int = 512 * 1024 * 1024,
     media_scanner=None,
+    progress=None,
 ):
     upload = tmp_path / "uploads"
     upload.mkdir(parents=True, exist_ok=True)
@@ -62,6 +63,7 @@ def make_harness(
         backend,
         clock=clock or time.time,
         media_scanner=media_scanner,
+        progress=progress,
     )
     try:
         yield SimpleNamespace(
