@@ -94,6 +94,7 @@ class Config:
     android_media_scan: bool = True
     media_scan_command: list[str] | None = None
     max_upload_attempts: int = 5
+    auto_sync: bool = False
     log_level: str = "INFO"
 
     @classmethod
@@ -129,6 +130,8 @@ class Config:
             raise ConfigError("settle_seconds must be zero or more")
         if not isinstance(self.max_upload_attempts, int) or self.max_upload_attempts < 1:
             raise ConfigError("max_upload_attempts must be at least 1")
+        if not isinstance(self.auto_sync, bool):
+            raise ConfigError("auto_sync must be true or false")
         if self.log_level.upper() not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
             raise ConfigError("log_level must be DEBUG, INFO, WARNING, or ERROR")
 

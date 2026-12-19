@@ -1,0 +1,46 @@
+# Locked dependency set for the Android build (Chaquopy, pip --no-deps).
+#
+# Native components and where their Android wheels come from:
+#   cryptography 42.0.8  -> Chaquopy's own package index
+#   cffi 2.1.1           -> vendored community wheel in android/app/wheels/
+#   pydantic-core 2.46.5 -> vendored community wheel in android/app/wheels/
+#   charset-normalizer   -> vendored community wheel in android/app/wheels/
+# Everything else is pure Python (py3-none-any) from PyPI.
+# The app ships arm64-v8a only, matching the vendored wheels.
+#
+# pyicloud 2.7.0 imports `rich` without declaring it and demands
+# cryptography>=44 which has no Android build, so this set is installed with
+# --no-deps and pinned exactly here.
+annotated-types==0.8.0
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.1
+click==8.5.1
+cryptography==42.0.8
+fido2==2.3.0
+idna==3.22
+jaraco.classes==3.4.0
+jaraco.context==6.1.2
+jaraco.functools==4.6.0
+keyring==25.7.0
+keyrings.alt==5.0.2
+markdown-it-py==4.4.0
+mdurl==0.1.2
+more-itertools==11.2.1
+protobuf==7.37.1
+pycparser==3.12
+pydantic==2.13.5
+pydantic-core==2.46.5
+pygments==2.21.0
+pyicloud==2.7.0
+requests==2.34.2
+rich==15.0.0
+shellingham==1.5.4
+six==1.17.0
+srp==1.0.22
+tinyhtml==1.3.0
+typer==0.16.0
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+tzlocal==5.3.1
+urllib3==2.8.1

@@ -18,11 +18,16 @@
 
 ## 当前状态
 
-0.1.0：
+0.2.0：
 
-- 双向同步引擎、内容哈希去重、下载后字节级复核、断点重试、上传失败退避、状态库、本地登录页、CLI 已实现；
-- 35 个离线测试全部通过（用带内容寻址上传的模拟 iCloud 后端，覆盖下载、上传、重复内容、Live Photo 资源、删除墓碑、冲突命名、失败重试、空间保护、预览等）；
-- 已用真实账号验证国区登录、全库索引和小批量上传（含一次 iCloud 返回 500 但实际已创建资产的歧义恢复）；下载方向目前只由模拟后端测试覆盖；
+- **安卓 App（APK）**：图形界面登录、同步范围选择、预览/同步/自动同步、日志，
+  前台服务常驻、开机自动恢复、系统媒体扫描；内嵌完整同步引擎；
+- 双向同步引擎、内容哈希去重、下载后字节级复核、断点重试、上传失败退避、状态库、
+  本机网页控制台（`igsync web`）、CLI 已实现；
+- 40 个离线测试全部通过（用带内容寻址上传的模拟 iCloud 后端，覆盖下载、上传、重复内容、
+  Live Photo 资源、删除墓碑、冲突命名、失败重试、空间保护、预览、控制台接口等）；
+- 已用真实账号验证国区登录、全库索引和小批量上传（含一次 iCloud 返回 500 但实际已创建
+  资产的歧义恢复）；下载方向目前只由模拟后端测试覆盖；
 - Apple 的网页接口会变化，遇到问题请带上脱敏日志提 issue。
 
 ## 为什么不是另一个 AClouDroid / Skykeep？
@@ -38,8 +43,8 @@
   Syncthing、备份脚本等直接消费；
 - **对内容去重是核心约束**，不依赖文件名/时间戳：下载前后都用内容哈希核对，上传后把 iCloud
   返回的资产 ID 关联回本地文件；
-- **很轻**：Python + SQLite + 一个文件锁；没有原生 UI 依赖，能在 DSH Go 内置的 Ubuntu、
-  Termux、Linux/macOS/Windows 上跑；
+- **很轻**：Python + SQLite + 一个文件锁；安卓有独立 App（APK），桌面是命令行 +
+  本机网页控制台；也能在 Termux、Linux/macOS/Windows 上跑；
 - **MIT 许可**，方便二次集成；
 - 删除默认不传播，适合「云上留一份」的备份场景。
 
@@ -53,7 +58,7 @@
 | 断点安全 | 下载先写临时文件、校验后原子移动；失败自动重试并指数退避 |
 | 断网安全 | 状态保存于 SQLite；网络恢复后从上次位置继续 |
 | 删除墓碑 | 删除不会被自动同步到另一边，也不会被重新上传回来 |
-| 本地登录页 | `igsync web` 在 127.0.0.1 提供一次性密码/2FA 登录页，适合没有终端的手机 |
+| 本机控制台 | `igsync web` 在 127.0.0.1 提供完整控制台（登录/2FA、范围、预览、同步、日志）；安卓 App 内嵌同一控制台 |
 | 不丢原图 | 默认下载 `original` 资源；保留原始文件名与扩展名；文件名冲突时自动加后缀 |
 | 预览 | `igsync plan` 显示会下载/上传多少文件、多少字节，不实际传输 |
 | Android 友好 | 自动发现 `/sdcard` 目录；尝试用 `termux-media-scan` 刷新图库索引 |
@@ -72,7 +77,7 @@ igsync init --apple-id you@example.com --region cn
 ```
 
 也可以从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud_gallery_sync-0.1.0-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
+`icloud_gallery_sync-0.2.0-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
 得到的命令都是 `igsync`。
 
 `region` 可选 `auto` / `cn` / `global`。中国大陆账号请显式使用 `cn`。`auto` 只是沿用
@@ -128,27 +133,25 @@ igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
 
 ## 在 Android 上运行
 
-### DSH Go（手机本机 Ubuntu，推荐给本项目当前用户）
+### 方式一：直接安装 App（推荐）
 
-在 DSH Go 的本机 Ubuntu 环境里执行以上安装步骤。`igsync init` 会自动检测到
-`/sdcard`，默认：
+从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
+`icloud-gallery-sync-v0.2.0-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
+首次启动会引导你授权：
 
-- 下载目录：`/sdcard/Pictures/iCloud`
-- 上传目录：`/sdcard/DCIM/Camera`、`/sdcard/DCIM/Screenshots`、`/sdcard/Pictures/Screenshots`（存在的才加入）
+- **所有文件访问**：读写手机相册目录（`/sdcard/DCIM`、`/sdcard/Pictures`）；
+- **通知**：显示同步运行状态。
 
-本机登录页在手机浏览器打开即可。要让同步在离开聊天界面后继续：
+授权后进入主界面：登录 Apple 账号（密码只在本机进程内使用）、选择同步范围、
+点「预览」看将要传输什么，再点「同步一次」或「开始自动同步」。
+打开应用后自动同步可在设置里开关；开启后重启手机也会自动恢复同步（前台服务）。
+App 内嵌了完整的同步引擎和本机网页控制台，不依赖 Termux 或其他运行环境。
+默认目录：下载到 `/sdcard/Pictures/iCloud`，上传 `DCIM/Camera` 等目录（可在界面修改）。
+详见 [docs/ANDROID.md](docs/ANDROID.md)。
 
-1. 在 DSH Go 设置里打开**后台运行保护**；
-2. 在系统电池设置里允许 DSH Go 后台运行；
-3. 用 `nohup igsync run >> ~/.local/state/igsync/run.log 2>&1 &` 启动常驻进程。
+### 方式二：Termux 命令行
 
-DSH Go 的引擎被系统暂停时，`igsync` 进程也会暂停；恢复后继续，不会丢状态。若需要
-重启手机后自动启动，建议使用 Termux:Boot 或一个常驻主机。详见 [docs/ANDROID.md](docs/ANDROID.md)。
-
-### Termux
-
-Termux 也是可行的（Phase 0 主要验证环境是 DSH Go 的 Ubuntu；Termux 依赖编译可能
-因设备不同而有差异）：
+想用命令行或已有 Termux 环境也可以：
 
 ```bash
 pkg install python termux-api
@@ -166,9 +169,8 @@ igsync run
 ### 相册里看不到下载的文件？
 
 文件已经写入 `/sdcard/Pictures/iCloud`（或你配置的目录），但 Android 的媒体索引是否
-立即收录由系统决定。`termux-media-scan` 会主动触发；DSH Go 的 proot 环境里系统
-`am` 命令可能不可用，此时文件仍在磁盘上，系统扫描/重启后通常会出现。若你需要
-「下载后秒进系统相册」的强保证，请关注后续原生 Android 壳或使用 Termux 的媒体扫描。
+立即收录由系统决定。App 会主动调用系统媒体扫描，下载完成后一般很快出现在相册里；
+Termux 下可用 `termux-media-scan`。个别机型仍需等待系统扫描或重启后出现。
 
 ## 配置
 
@@ -251,8 +253,8 @@ Apple 没有给这类工具提供可用的网页推送接口，所以是**准实
 
 ## 已知限制
 
-- 只有 `igsync web` / CLI，没有原生 Android 界面；
-- 后台持续运行依赖 DSH Go 的后台保护、Termux 或一台常开主机；
+- 安卓 App 目前只有 arm64 版本，界面为内嵌网页控制台（非原生控件）；
+- 后台持续运行依赖 App 的前台服务，或 Termux / 一台常开主机；
 - 下载后进系统相册依赖 Android 媒体扫描（见上文）；
 - 只同步根图库，不含共享相簿、iCloud Drive 等；
 - Live Photo 以两个文件保存，不生成 Android Motion Photo；
@@ -284,7 +286,7 @@ flowchart LR
         Mirror["Pictures/iCloud 下载目录"]
         State["SQLite: 文件、哈希、资产、链接、游标"]
         Engine["igsync 引擎 (Python)"]
-        UI["igsync web / CLI"]
+        UI["网页控制台 / 安卓 App / CLI"]
         Engine --> State
         UI --> Engine
         Engine -->|"扫描/写入"| Cam

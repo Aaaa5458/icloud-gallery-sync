@@ -1,0 +1,87 @@
+plugins {
+    id "com.android.application"
+    id "com.chaquo.python"
+}
+
+// The sync engine lives in ../src/igsync so the desktop CLI and the app share
+// one implementation. Copy it into the build tree so Chaquopy packages it as
+// the `igsync` Python package.
+def generatedPython = layout.buildDirectory.dir("generated/python").get().asFile
+
+tasks.register("copyIgsyncSources", Copy) {
+    from rootProject.file("src/igsync")
+    into new File(generatedPython, "igsync")
+}
+preBuild.dependsOn("copyIgsyncSources")
+
+// Release signing: android/keystore.properties (git-ignored) points at the
+// release keystore. Without it the release build falls back to debug signing.
+def keystoreProps = new Properties()
+def keystorePropsFile = rootProject.file("keystore.properties")
+if (keystorePropsFile.exists()) {
+    keystorePropsFile.withInputStream { keystoreProps.load(it) }
+}
+
+android {
+    namespace "com.aaaa5458.icloudgallery"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.aaaa5458.icloudgallery"
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName "0.2.0"
+
+        ndk {
+            // The vendored community wheels are arm64-only.
+            abiFilters "arm64-v8a"
+        }
+    }
+
+    signingConfigs {
+        if (keystorePropsFile.exists()) {
+            release {
+                storeFile rootProject.file(keystoreProps["storeFile"])
+                storePassword keystoreProps["storePassword"]
+                keyAlias keystoreProps["keyAlias"]
+                keyPassword keystoreProps["keyPassword"]
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystorePropsFile.exists()) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version "3.12"
+        buildPython "python3"
+
+        pip {
+            // pyicloud 2.7.0 declares cryptography>=44 (no Android build) and
+            // forgets its `rich` import, so the full closure is pinned in
+            // requirements-app.txt and installed without dependency resolution.
+            options "--no-deps", "--find-links", new File(projectDir, "wheels").absolutePath
+            install "-r", "requirements-app.txt"
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            setSrcDirs(["src/main/python", generatedPython.absolutePath])
+        }
+    }
+}

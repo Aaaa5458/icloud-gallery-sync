@@ -1,8 +1,9 @@
 """Best-effort Android gallery refresh after files land in shared storage.
 
-Files written from Termux/proot do not always trigger Android's media scanner.
+Files written from Termux do not always trigger Android's media scanner.
 On Termux the official ``termux-media-scan`` helper works; on a plain Android
-shell the legacy broadcast still works on many devices. Failures here are
+shell the legacy broadcast still works on many devices. In the Android app
+this is replaced by the system MediaScannerConnection. Failures here are
 non-fatal: the files are already on disk and a gallery app refresh may pick
 them up later.
 """

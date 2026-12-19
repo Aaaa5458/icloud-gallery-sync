@@ -12,6 +12,7 @@ from importlib import metadata
 from pathlib import Path
 
 from . import __version__
+from .appui import AppWebServer
 from .auth import interactive_login
 from .config import (
     Config,
@@ -28,7 +29,6 @@ from .lock import ProcessLock
 from .media_scan import MediaScanner
 from .pyicloud_backend import PyiCloudBackend
 from .state import State
-from .webui import LoginWebServer
 
 logger = logging.getLogger("igsync")
 
@@ -107,7 +107,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status", parents=[common], help="显示配置与同步状态")
     sub.add_parser("doctor", parents=[common], help="检查环境、目录权限与登录会话")
     sub.add_parser("reset-remote", parents=[common], help="下次运行时重新拉取 iCloud 全量索引")
-    web = sub.add_parser("web", parents=[common], help="在本机浏览器里完成 Apple 登录")
+    web = sub.add_parser("web", parents=[common], help="在本机浏览器里打开同步控制台")
     web.add_argument("--port", type=int, default=8787, help="本地页面端口（默认 8787）")
     return parser
 
@@ -489,13 +489,13 @@ def _cmd_web(args: argparse.Namespace) -> int:
     _setup_logging(config, getattr(args, "verbose", False))
     if args.port < 1 or args.port > 65535:
         raise ConfigError("端口必须在 1-65535 之间")
-    server = LoginWebServer(config, path, port=args.port)
+    server = AppWebServer(config, path, port=args.port)
     try:
         server.serve_forever()
     except OSError as error:
         raise SyncError(f"无法监听 127.0.0.1:{args.port}：{error}") from error
     except KeyboardInterrupt:
-        print("\n本地登录页面已停止。")
+        print("\n本地控制台已停止。")
     return 0
 
 

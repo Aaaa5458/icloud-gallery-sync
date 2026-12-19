@@ -1,0 +1,169 @@
+from __future__ import annotations
+
+import json
+import urllib.request
+
+import pytest
+from conftest import write_file
+from fake_backend import FakeBackend
+
+from igsync.appui import AppWebApp, AppWebServer, SyncController
+from igsync.config import Config, load_config, save_config
+from igsync.webui import WebError
+
+
+def _make_config(tmp_path) -> tuple[Config, str]:
+    config = Config(
+        apple_id="app@example.com",
+        region="global",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[str(tmp_path / "uploads")],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        poll_local_seconds=0.5,
+        poll_remote_seconds=0.5,
+        settle_seconds=0.0,
+        folder_structure="none",
+        download_media_types=["image", "video"],
+    )
+    config.validate()
+    path = str(tmp_path / "config.json")
+    save_config(config, path)
+    return config, path
+
+
+def _controller(path: str, backend: FakeBackend) -> SyncController:
+    return SyncController(
+        path,
+        backend_factory=lambda cfg: backend,
+        media_scanner_factory=lambda cfg: None,
+    )
+
+
+def test_controller_plan_and_sync_jobs(tmp_path):
+    _, path = _make_config(tmp_path)
+    backend = FakeBackend()
+    backend.add_remote(b"cloud", "cloud.JPG")
+    controller = _controller(path, backend)
+
+    assert controller.start("plan")["mode"] == "plan"
+    assert controller.wait_idle(30)
+    status = controller.status()
+    assert status["last_error"] is None
+    assert status["last_result"]["remote_downloads"] == 1
+
+    write_file(tmp_path / "uploads" / "local.JPG", b"local-bytes")
+    assert controller.start("sync")["mode"] == "sync"
+    assert controller.wait_idle(30)
+    status = controller.status()
+    assert status["last_error"] is None
+    assert status["last_result"]["uploaded"] == 1
+    assert status["last_result"]["downloaded"] == 1
+    assert controller.logs(0)["lines"]
+
+
+def test_controller_auto_mode_stops(tmp_path):
+    _, path = _make_config(tmp_path)
+    backend = FakeBackend()
+    controller = _controller(path, backend)
+    assert controller.start("auto")["mode"] == "auto"
+    assert controller.status()["busy"] is True
+    stop = controller.stop()
+    assert stop["ok"] is True
+    assert controller.wait_idle(30)
+    status = controller.status()
+    assert status["mode"] == "idle"
+    assert status["last_result"]["stopped"] is True
+
+
+def test_controller_rejects_parallel_jobs(tmp_path):
+    _, path = _make_config(tmp_path)
+    controller = _controller(path, FakeBackend())
+    controller.start("auto")
+    try:
+        with pytest.raises(WebError):
+            controller.start("sync")
+    finally:
+        controller.stop()
+        controller.wait_idle(30)
+
+
+def test_app_config_update_scope(tmp_path):
+    _, path = _make_config(tmp_path)
+    app = AppWebApp(load_config(path), path)
+
+    status = app.update_config(
+        {
+            "mirror_dir": str(tmp_path / "mirror2"),
+            "upload_dirs": f"{tmp_path / 'up1'}\n{tmp_path / 'up2'}",
+            "download_media_types": [],
+            "min_free_bytes": 1024,
+            "auto_sync": True,
+        }
+    )
+    assert status["config"]["mirror_dir"] == str(tmp_path / "mirror2")
+    assert status["config"]["upload_dirs"] == [str(tmp_path / "up1"), str(tmp_path / "up2")]
+    assert status["config"]["download_media_types"] == []
+    assert status["config"]["min_free_bytes"] == 1024
+    assert status["config"]["auto_sync"] is True
+
+    status = app.update_config(
+        {"download_media_types": ["image"], "download_since_days": 30}
+    )
+    assert status["config"]["download_media_types"] == ["image"]
+    assert status["config"]["download_since_days"] == 30.0
+
+    with pytest.raises(WebError):
+        app.update_config({"region": "mars"})
+    with pytest.raises(WebError):
+        app.update_config({"download_since_days": -1})
+
+
+def test_app_http_dashboard_endpoints(tmp_path):
+    _, path = _make_config(tmp_path)
+    config = load_config(path)
+    server = AppWebServer(config, path, port=0)
+    server.app.controller = _controller(path, FakeBackend())
+    server.start_background()
+    try:
+        base = f"http://127.0.0.1:{server.httpd.server_address[1]}"
+        token = server.app.token
+
+        # Without the token: forbidden.
+        req = urllib.request.Request(base + "/api/status")
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            raise AssertionError("expected 403")
+        except urllib.error.HTTPError as error:
+            assert error.code == 403
+
+        opener = urllib.request.build_opener()
+        opener.addheaders = [("Cookie", f"igsync_access={token}")]
+
+        page = opener.open(base + "/", timeout=5).read().decode("utf-8")
+        assert "相镜" in page and "同步范围" in page
+
+        status = json.loads(opener.open(base + "/api/status", timeout=5).read())
+        assert status["config"]["apple_id"] == "app@example.com"
+        assert status["mode"] == "idle"
+
+        request = urllib.request.Request(
+            base + "/api/config",
+            data=json.dumps({"min_free_bytes": 4096}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        updated = json.loads(opener.open(request, timeout=5).read())
+        assert updated["config"]["min_free_bytes"] == 4096
+
+        request = urllib.request.Request(
+            base + "/api/plan",
+            data=json.dumps({}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        started = json.loads(opener.open(request, timeout=5).read())
+        assert started["mode"] == "plan"
+    finally:
+        server.app.controller.wait_idle(30)
+        server.close()

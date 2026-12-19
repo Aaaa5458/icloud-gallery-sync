@@ -39,19 +39,25 @@ def create_service(config: Config, password: str | None = None):
     from pyicloud import PyiCloudService
 
     exc = _auth_exceptions()
-    auth_errors = (
-        exc.PyiCloudFailedLoginException,
-        exc.PyiCloudAuthRequiredException,
-        exc.PyiCloud2FARequiredException,
-        exc.PyiCloud2SARequiredException,
-        exc.PyiCloudNoStoredPasswordAvailableException,
-        exc.PyiCloudAccountLockedException,
-        exc.PyiCloudPasswordException,
+    auth_names = (
+        "PyiCloudFailedLoginException",
+        "PyiCloudAuthRequiredException",
+        "PyiCloud2FARequiredException",
+        "PyiCloud2SARequiredException",
+        "PyiCloudNoStoredPasswordAvailableException",
+        "PyiCloudAccountLockedException",
+        "PyiCloudPasswordException",
     )
-    connection_errors = (
-        exc.PyiCloudConnectionException,
-        exc.PyiCloudServiceUnavailable,
-        exc.PyiCloudPCSTimeoutException,
+    connection_names = (
+        "PyiCloudConnectionException",
+        "PyiCloudServiceUnavailable",
+        "PyiCloudPCSTimeoutException",
+    )
+    auth_errors = tuple(
+        cls for name in auth_names if (cls := getattr(exc, name, None)) is not None
+    )
+    connection_errors = tuple(
+        cls for name in connection_names if (cls := getattr(exc, name, None)) is not None
     )
     kwargs = service_kwargs(config)
     try:
