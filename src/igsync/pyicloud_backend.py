@@ -70,6 +70,20 @@ def _api_errors() -> Iterator[None]:
         raise BackendError(f"iCloud 网络错误：{error}") from error
 
 
+def _friendly_auth_error(error: Exception) -> Exception:
+    """把 Apple 的英文鉴权错误翻成能照做的中文提示。"""
+
+    text = str(error)
+    if "WEBAUTH" in text or "421" in text or "Authentication required" in text:
+        return AuthRequiredError(
+            "会话凭证缺失或已失效（Apple 返回 421），请退出后重新登录。"
+        )
+    if "二次验证" in text or "requires_2fa" in text:
+        return AuthRequiredError("iCloud 会话需要二次验证，请重新登录完成。")
+    return error
+
+
+
 class PyiCloudBackend:
     def __init__(self, config: Config, api: Any = None) -> None:
         self.config = config
@@ -79,6 +93,16 @@ class PyiCloudBackend:
         self._photos = None
         self._album = None
         self._photo_cache: OrderedDict[str, Any] = OrderedDict()
+
+    @staticmethod
+    def _webauth_cookie(api: Any) -> bool:
+        """Apple 的接口要这个 cookie；登录流程不会主动校验它，容易漏。"""
+
+        try:
+            jar = getattr(getattr(api, "session", None), "cookies", None)
+            return bool(jar is not None and jar.get("X-APPLE-WEBAUTH-TOKEN"))
+        except Exception:  # noqa: BLE001
+            return False
 
     def connect(self) -> None:
         if self._api is not None and self._photos is not None:
@@ -90,6 +114,22 @@ class PyiCloudBackend:
         provided = api is not None
         if api is None:
             api = create_service(self.config, password=None)
+        if not self._webauth_cookie(api):
+            # 登录从不校验这个 cookie，缺了要到调接口时才炸；先试着补一次
+            logging.getLogger("igsync").warning(
+                "缺少 X-APPLE-WEBAUTH-TOKEN cookie，尝试重新建立会话"
+            )
+            for name in ("_authenticate_with_token", "trust_session"):
+                fn = getattr(api, name, None)
+                if not callable(fn):
+                    continue
+                try:
+                    fn()
+                except Exception as error:  # noqa: BLE001
+                    logging.getLogger("igsync").info("%s 失败：%s", name, error)
+                if self._webauth_cookie(api):
+                    logging.getLogger("igsync").info("cookie 已恢复")
+                    break
         if not provided and (
             getattr(api, "requires_2fa", False)
             or getattr(api, "requires_2sa", False)
@@ -97,8 +137,11 @@ class PyiCloudBackend:
             raise AuthRequiredError(
                 "iCloud 会话需要二次验证，请运行 `igsync login` 完成登录。"
             )
-        with _api_errors():
-            photos = api.photos
+        try:
+            with _api_errors():
+                photos = api.photos
+        except Exception as error:  # noqa: BLE001
+            raise _friendly_auth_error(error) from error
         self._api = api
         self._photos = photos
 

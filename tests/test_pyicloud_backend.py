@@ -263,3 +263,43 @@ def test_cookie_path_still_requires_a_completed_challenge(tmp_path, monkeypatch)
         raise AssertionError("应当拒绝未完成二次验证的会话")
     except AuthRequiredError:
         pass
+
+
+def test_webauth_cookie_presence_is_detected():
+    from igsync import pyicloud_backend as pb
+
+    class _Jar:
+        def __init__(self, value):
+            self._v = value
+
+        def get(self, name):
+            return self._v
+
+    class _Session:
+        def __init__(self, value):
+            self.cookies = _Jar(value)
+
+    class _Api:
+        def __init__(self, value):
+            self.session = _Session(value)
+
+    assert pb.PyiCloudBackend._webauth_cookie(_Api("tok")) is True
+    assert pb.PyiCloudBackend._webauth_cookie(_Api(None)) is False
+    assert pb.PyiCloudBackend._webauth_cookie(object()) is False
+
+
+def test_auth_errors_are_translated_to_chinese():
+    from igsync import pyicloud_backend as pb
+    from igsync.errors import AuthRequiredError
+
+    translated = pb._friendly_auth_error(
+        Exception('Authentication required for Account. (421): {"error":'
+                  ' "Missing X-APPLE-WEBAUTH-TOKEN cookie"}')
+    )
+    assert isinstance(translated, AuthRequiredError)
+    assert "421" in str(translated)
+    assert "重新登录" in str(translated)
+
+    # 与鉴权无关的错误原样返回，不能被吞成登录问题
+    other = Exception("磁盘空间不足")
+    assert pb._friendly_auth_error(other) is other

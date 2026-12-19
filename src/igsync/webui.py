@@ -194,6 +194,16 @@ class LoginWebApp:
         except Exception:  # noqa: BLE001
             pass
         self.last_success = _iso_now()
+        # 登录从不校验 X-APPLE-WEBAUTH-TOKEN，缺了要到调接口才炸，先记下来
+        try:
+            jar = getattr(getattr(api, "session", None), "cookies", None)
+            has = bool(jar is not None and jar.get("X-APPLE-WEBAUTH-TOKEN"))
+        except Exception:  # noqa: BLE001
+            has = False
+        logger.info(
+            "登录完成，X-APPLE-WEBAUTH-TOKEN cookie：%s",
+            "存在" if has else "缺失（后续接口可能报 421）",
+        )
         # reset_pending 会把 self.api 清掉；先留住已认证的对象给引擎复用
         self.authenticated_api = api
         self.reset_pending()
