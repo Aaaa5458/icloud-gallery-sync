@@ -2,6 +2,57 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.2.21 — 2026-12-20
+
+### 一、反复掉登录的根因（P0）
+
+**真机现象**：登录成功 → 点预览 → 变未登录 /「会话已过期」。
+
+**根因**：`connect()` 里对 `requires_2sa` 的检查**没有 `provided` 保护**。
+登录流程交给引擎的对象刚完成 2FA，但 pyicloud 的 `requires_2sa`
+在验证通过后**不复位**（`_is_mfa_required()` 含 `not is_trusted_session`，
+未信任会话一直为真）→ 点预览抛 `AuthRequiredError` → 过期处理器
+删 Cookie + 清 apple_id。**整个过程与 421 无关**。
+
+**修复**：只对「从 cookie 新建」的会话要求完成二次验证；
+登录流程交出来的对象不再判。
+
+### 二、421 根因：web 会话补全
+
+1. **`ensure_web_session()`**：缺 `X-APPLE-WEBAUTH-TOKEN` 时，
+   重放 `accountLogin` / `trust` 交换各一次，绝不抛异常、绝不清登录态；
+2. **`connect()`** 缺 token 时先补会话；**切换 .com/.cn 端点后再补一次**
+   （只换端点不重发请求，cookie 不会出现）；
+3. **`webui._finish()`** 登录成功后若缺 token，立即补全并重新落盘 ——
+   第一张门票在第一次调接口之前就备好；
+4. **原始错误落日志**：`_friendly_auth_error` 与 `_after_login_failure`
+   先打印原始 421/401 文本再映射，真机可分辨两种错误；
+5. **登录后 sync_cursor 失败的中性文案**：不再默认归因高级数据保护，
+   列三种可能原因并指向 cookie 诊断。
+
+### 三、复用失败分类（auth.create_service）
+
+- 「Missing X-APPLE-WEBAUTH-TOKEN / No password set」= **会话没建好**
+  → `BackendError`（保留登录态，进「照片库访问受限」）；
+- 真 401 / token 失效 → `AuthRequiredError`（才允许清号）；
+- 覆盖安装/重启后恢复 cookie 缺关键票时，同样保留登录态。
+
+### 四、UI
+
+- **未登录时「上次结果」不再留白**：显示「尚无同步记录 · 请先登录」。
+
+### 校验
+
+- **85 个离线测试全部通过**（+6），`ruff` 无告警；
+- 新增测试：残留 `requires_2sa` 的 provided 对象不被清、缺 token 的
+  provided 对象进库受限而非重新登录、`ensure_web_session` 成功与放弃、
+  复用失败两分类。
+
+### 版本说明
+
+**0.3.0 仍保留给「自动同步子开关 + WorkManager」**，本版为 0.2.21。
+（0.2.20 已发布中性 421 文案与端点切换，本版叠加其上的根因修复。）
+
 ## 0.2.20 — 2026-12-20
 
 ### 一、421 不再一律归因「高级数据保护」
