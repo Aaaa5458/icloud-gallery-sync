@@ -363,6 +363,18 @@ class AppWebApp(LoginWebApp):
         data["requires_2sa"] = bool(
             getattr(api, "requires_2sa", False)
         ) if api is not None else False
+        # P0-6 诊断：web 会话状态序列、分片探测记录（只含主机名/状态码/序号）
+        data["web_home"] = str(getattr(api, "_igsync_web_home", "") or "")
+        data["web_session_codes"] = list(
+            getattr(api, "_igsync_web_codes", []) or []
+        )
+        data["shard_tried"] = list(getattr(api, "_igsync_shard_tried", []) or [])
+        data["shard_redirected"] = bool(
+            getattr(api, "_igsync_shard_redirected", False)
+        )
+        data["trusted_session"] = bool(
+            getattr(api, "is_trusted_session", False)
+        ) if api is not None else False
         if data.get("session_exists"):
             self.session_notice = None
         try:

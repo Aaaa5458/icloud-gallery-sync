@@ -171,6 +171,7 @@ def probe_shard_endpoint(api: Any) -> tuple[bool, list[str]]:
             tried.append(f"p{index}:{'ok' if ok else '/'.join(codes) or 'none'}")
             if ok:
                 log.info("分片端点已切换：%s → %s", current, candidate)
+                _record_shard_diag(api, tried)
                 return True, tried
         except Exception as error:  # noqa: BLE001
             tried.append(f"p{index}:ERR")
@@ -180,7 +181,30 @@ def probe_shard_endpoint(api: Any) -> tuple[bool, list[str]]:
         api._setup_endpoint = current
     except Exception:  # noqa: BLE001
         pass
+    _record_shard_diag(api, tried)
     return False, tried
+
+
+def _record_shard_diag(api: Any, tried: list[str]) -> None:
+    """把分片探测记录挂到 api 上（只含 p序号与状态）。"""
+
+    try:
+        api._igsync_shard_tried = list(tried)
+        api._igsync_shard_redirected = bool(
+            getattr(api, "_igsync_original_endpoint", "")
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _record_web_diag(api: Any, home: str, codes: list[str]) -> None:
+    """把 web 会话诊断挂到 api 上，供 /api/status 读取（只含主机与状态码）。"""
+
+    try:
+        api._igsync_web_home = home
+        api._igsync_web_codes = list(codes)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def establish_web_session(api: Any) -> tuple[bool, list[str]]:
@@ -212,7 +236,9 @@ def establish_web_session(api: Any) -> tuple[bool, list[str]]:
             log.info("web 会话建立失败 %s：%s", url, error)
         if PyiCloudBackend._webauth_cookie(api):
             log.info("web 会话已建立（%s）状态 %s", url, ",".join(codes))
+            _record_web_diag(api, home, codes)
             return True, codes
+    _record_web_diag(api, home, codes)
     return PyiCloudBackend._webauth_cookie(api), codes
 
 
