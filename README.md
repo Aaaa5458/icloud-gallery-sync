@@ -22,7 +22,7 @@
 
 - 双向同步引擎、内容哈希去重、下载后字节级复核、断点重试、上传失败退避、状态库、本地登录页、CLI 已实现；
 - 35 个离线测试全部通过（用带内容寻址上传的模拟 iCloud 后端，覆盖下载、上传、重复内容、Live Photo 资源、删除墓碑、冲突命名、失败重试、空间保护、预览等）；
-- 已用真实账号验证国区登录、全库索引和小批量上传（含一次 iCloud 返回 500 但实际已创建资产的歧义恢复）；按测试者要求没有在手机上真正下载 iCloud 照片，下载方向由模拟后端测试覆盖；
+- 已用真实账号验证国区登录、全库索引和小批量上传（含一次 iCloud 返回 500 但实际已创建资产的歧义恢复）；下载方向目前只由模拟后端测试覆盖；
 - Apple 的网页接口会变化，遇到问题请带上脱敏日志提 issue。
 
 ## 为什么不是另一个 AClouDroid / Skykeep？
@@ -70,6 +70,10 @@ python3 -m pip install "git+https://github.com/Aaaa5458/icloud-gallery-sync.git"
 
 igsync init --apple-id you@example.com --region cn
 ```
+
+也可以从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
+`icloud_gallery_sync-0.1.0-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
+得到的命令都是 `igsync`。
 
 `region` 可选 `auto` / `cn` / `global`。中国大陆账号请显式使用 `cn`。`auto` 只是沿用
 环境设置，不会自动识别账号的商店区域；国区账号选错区域时可能出现「登录成功后新进程
