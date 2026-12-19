@@ -336,6 +336,9 @@ class AppWebApp(LoginWebApp):
             "download_since_days": config.download_since_days,
             "min_free_bytes": config.min_free_bytes,
             "auto_sync": config.auto_sync,
+            "auto_wifi_only": config.auto_wifi_only,
+            "auto_charging_only": config.auto_charging_only,
+            "auto_interval_hours": config.auto_interval_hours,
         }
         data.update(self.controller.status())
         from . import __version__ as _version
@@ -510,6 +513,16 @@ class AppWebApp(LoginWebApp):
             config.min_free_bytes = value
         if "auto_sync" in data:
             config.auto_sync = bool(data["auto_sync"])
+        if "auto_wifi_only" in data:
+            config.auto_wifi_only = bool(data["auto_wifi_only"])
+        if "auto_charging_only" in data:
+            config.auto_charging_only = bool(data["auto_charging_only"])
+        if "auto_interval_hours" in data:
+            from igsync.scheduler import normalize_interval_hours
+
+            config.auto_interval_hours = normalize_interval_hours(
+                data["auto_interval_hours"]
+            )
         try:
             save_config(config, self.config_path)
         except SyncError as exc:
@@ -1161,6 +1174,30 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
       <input type="checkbox" id="cfg-auto"><label class="track" for="cfg-auto"></label>
     </div>
 
+    <h3 class="sub">自动同步条件</h3>
+    <div class="switch">
+      <div>
+        <div class="txt">仅 Wi-Fi 下自动同步</div>
+        <div class="sub">避免烧流量；手动「同步一次」同样遵守</div>
+      </div>
+      <input type="checkbox" id="cfg-wifi-only"><label class="track" for="cfg-wifi-only"></label>
+    </div>
+    <div class="switch">
+      <div>
+        <div class="txt">仅充电时自动同步</div>
+        <div class="sub">省电；手动「同步一次」不受此限制</div>
+      </div>
+      <input type="checkbox" id="cfg-charging-only"><label class="track" for="cfg-charging-only"></label>
+    </div>
+    <label>自动同步间隔
+      <select id="cfg-interval">
+        <option value="6">每 6 小时</option>
+        <option value="12">每 12 小时</option>
+        <option value="24">每 24 小时</option>
+      </select>
+    </label>
+    <div class="field-note">由系统 WorkManager 周期调度，Doze 下可能延后</div>
+
     <h3 class="sub">下载目录</h3>
     <div class="row" style="align-items:center">
       <input id="cfg-mirror" placeholder="/sdcard/Pictures/iCloud" style="margin-top:0">
@@ -1611,6 +1648,9 @@ function renderStatus(d) {
     $("cfg-free").value = cfg.min_free_bytes ? Math.round(cfg.min_free_bytes / 1048576) : "";
     $("cfg-days").value = cfg.download_since_days || "";
     $("cfg-auto").checked = !!cfg.auto_sync;
+    $("cfg-wifi-only").checked = !!cfg.auto_wifi_only;
+    $("cfg-charging-only").checked = !!cfg.auto_charging_only;
+    $("cfg-interval").value = String(cfg.auto_interval_hours || 24);
     const types = cfg.download_media_types || [];
     const since = cfg.download_since_days;
     let scope = "all";
@@ -1792,6 +1832,9 @@ $("btn-save").addEventListener("click", async () => {
       download_since_days: since || null,
       min_free_bytes: freeMb > 0 ? Math.round(freeMb * 1048576) : 0,
       auto_sync: $("cfg-auto").checked,
+      auto_wifi_only: $("cfg-wifi-only").checked,
+      auto_charging_only: $("cfg-charging-only").checked,
+      auto_interval_hours: Number($("cfg-interval").value || 24),
     });
     renderStatus(d);
     msg("设置已保存。", "ok");
