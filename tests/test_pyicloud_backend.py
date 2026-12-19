@@ -717,3 +717,95 @@ def test_establish_web_session_reports_status_codes():
     ok, codes = pb.establish_web_session(_Api())
     assert ok is False
     assert codes == ["/:403", "/home:403"]
+
+
+def test_shard_probe_switches_to_working_partition():
+    """P0-2：分片探测找到可用主机后切换并停。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Jar:
+        def __init__(self):
+            self.has = False
+
+        def get(self, name):
+            return "t" if (self.has and name == "X-APPLE-WEBAUTH-TOKEN") else None
+
+    class _Session:
+        def __init__(self, jar, api):
+            self.cookies = jar
+            self._api = api
+
+        def get(self, url, allow_redirects=True, timeout=25):
+            # web 会话能否建立取决于 setup 端点是否为正确分片：
+            # 只有 p24 分片时 Apple 才下发 webauth 票。
+            if "p24-setup" in str(self._api._setup_endpoint):
+                self.cookies.has = True
+                return _Resp(200)
+            return _Resp(421)
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+
+        def __init__(self):
+            self.session = _Session(_Jar(), self)
+
+    api = _Api()
+    ok, tried = pb.probe_shard_endpoint(api)
+    assert ok is True, tried
+    assert "p24:ok" in tried, tried
+    assert "p24-setup.icloud.com" in api._setup_endpoint
+
+
+def test_shard_probe_rolls_back_when_none_work():
+    """全部失败必须回滚原端点，不能把会话留在坏主机上。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Jar:
+        def get(self, name):
+            return None
+
+    class _Session:
+        cookies = _Jar()
+
+        def get(self, url, allow_redirects=True, timeout=25):
+            return _Resp(421)
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+        session = _Session()
+
+    api = _Api()
+    ok, tried = pb.probe_shard_endpoint(api)
+    assert ok is False
+    assert len(tried) >= 2, "应尝试多个候选"
+    assert api._setup_endpoint == "https://setup.icloud.com/setup/ws/1"
+
+
+def test_shard_probe_never_touches_cookie_values():
+    """诊断记录只含主机名/状态，绝不含 cookie 值。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Jar:
+        def get(self, name):
+            return "SECRETVALUE" if name == "X-APPLE-WEBAUTH-TOKEN" else None
+
+    class _Session:
+        def __init__(self):
+            self.cookies = _Jar()
+
+        def get(self, url, allow_redirects=True, timeout=25):
+            self.cookies.get  # noqa: B018
+            return _Resp(421)
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+        session = _Session()
+
+    api = _Api()
+    _ok, tried = pb.probe_shard_endpoint(api)
+    joined = " ".join(tried)
+    assert "SECRETVALUE" not in joined
+    assert "token" not in joined.lower()

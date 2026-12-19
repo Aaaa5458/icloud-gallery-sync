@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -131,6 +132,55 @@ def _web_home_url(api: Any) -> str:
     if "icloud.com.cn" in setup:
         return "https://www.icloud.com.cn"
     return "https://www.icloud.com"
+
+
+#: 有限的分片候选：盲试整段代价过高，只试常见序号并限制数量。
+_SHARD_CANDIDATES = (0, 1, 24, 25, 26)
+
+
+def probe_shard_endpoint(api: Any) -> tuple[bool, list[str]]:
+    """421 时探测 p{N}-setup 分片主机，找到可用的就切换过去。
+
+    账号分区/分片不匹配是 421 的常见根因之一：默认 setup 端点可能不是这个
+    账号所在的分片。这里按 p0/p1/p24.. 有限候选逐个试，每次先看 webauth
+    票是否出现；一旦出现就保留该端点并停止。绝不抛异常，返回
+    (是否切换成功, 尝试记录) —— 记录只含主机名与状态码，不含任何值。
+    """
+
+    log = logging.getLogger("igsync")
+    session = getattr(api, "session", None)
+    if session is None:
+        return False, []
+    current = str(getattr(api, "_setup_endpoint", "") or "")
+    if not current:
+        return False, []
+    match = re.match(r"^(https://)(setup\.icloud\.com(?:\.cn)?)(/.*)$", current)
+    if match is None:
+        return False, []
+    prefix, host, rest = match.groups()
+    tried: list[str] = []
+    for index in _SHARD_CANDIDATES:
+        new_host = host.replace("setup.icloud.com", f"p{index}-setup.icloud.com")
+        if new_host == host:
+            continue
+        candidate = f"{prefix}{new_host}{rest}"
+        try:
+            api._setup_endpoint = candidate
+            api._igsync_original_endpoint = current
+            ok, codes = establish_web_session(api)
+            tried.append(f"p{index}:{'ok' if ok else '/'.join(codes) or 'none'}")
+            if ok:
+                log.info("分片端点已切换：%s → %s", current, candidate)
+                return True, tried
+        except Exception as error:  # noqa: BLE001
+            tried.append(f"p{index}:ERR")
+            log.info("分片探测 %s 失败：%s", candidate, error)
+    # 全部失败：回滚原端点，别把会话留在一个坏主机上
+    try:
+        api._setup_endpoint = current
+    except Exception:  # noqa: BLE001
+        pass
+    return False, tried
 
 
 def establish_web_session(api: Any) -> tuple[bool, list[str]]:
@@ -276,6 +326,12 @@ class PyiCloudBackend:
             # 只换端点不重发 accountLogin/trust，cookie 不会出现。
             self._alternate_setup_endpoint(api)
             ensure_web_session(api)
+            if not self._webauth_cookie(api):
+                # 分区/分片不匹配：再试 p{N}-setup 分片主机
+                ok, tried = probe_shard_endpoint(api)
+                logging.getLogger("igsync").info(
+                    "分片探测结果：%s", ", ".join(tried) or "无"
+                )
             if not self._webauth_cookie(api):
                 # 缺 webauth token ≠ 会话失效：必须保留登录态，
                 # 否则刚登录一点预览就被自己退掉（v0.2.16 的回归）。
