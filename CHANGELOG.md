@@ -2,6 +2,63 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.2.18 — 2026-12-19
+
+### P0 一：421 不再被当成「登录失效」
+
+**根因**：0.2.15 把 421 翻成了 `AuthRequiredError`，
+而过期处理器只看错误类型就**清 Cookie + 退登录**——
+于是「照片库访问受限」被误判成「会话死了」，用户刚登的号被自己删掉。
+
+**修复**：
+
+| 类型 | 处理 |
+|---|---|
+| **421 / Missing X-APPLE-WEBAUTH-TOKEN** | 改为 `BackendError`，文案 **「照片库访问受限：可能开启了高级数据保护。请在 iPhone『设置 → Apple 账号 → iCloud → 高级数据保护』打开『在网页上访问 iCloud 数据』，然后点『预览』重试。」** —— **保留登录态**，不触发清号 |
+| **真正会话失效（401 / 会话无效）** | 仍是 `AuthRequiredError` → 清登录态 + 黄条 + 自动弹登录层 |
+
+- **登录后强制持久化会话**：pyicloud 没有 `session.save()`（0.2.17 就发现
+  调不到），改调 `_save_session_data()`，确保 `X-APPLE-WEBAUTH-TOKEN/USER`、
+  `X-APPLE-ID-SESSION-TOKEN` 真正落盘；
+- **受限时禁用同步/预览/自动同步**，门控提示显示「照片库访问受限，已暂停同步与预览」，
+  顶部副标题改为「已登录，但照片库访问受限，同步与预览已暂停」，
+  横幅给出 **「重试」** 按钮；
+- **清除误导绿提示**：一旦出现 `last_error`，立刻清掉「预览已开始，稍后看
+  「上次结果」。」这类绿色成功提示。
+
+### P0 二：libffi 自检
+
+0.2.17 新增的诊断（绝对路径 + `RTLD_GLOBAL`、`/proc/self/maps`、
+`NEEDED/SONAME/RPATH/RUNPATH`、多副本枚举）**已在包内**
+（`igsync_app.pyc` 已确认含 `_elf_dynamic`、`/proc/self/maps`、`RTLD_GLOBAL`）。
+状态接口的 `selfcheck` 段也已带出这些字段，「环境自检」与「复制诊断信息」
+均可看到。**自检长文本本轮加了独立滚动区**，不再挤压页面。
+
+### P0 三：排版与状态
+
+1. **日志框竖排/多列重叠** —— 根因是 `word-break: break-all` 把长行按字符断开。
+   改为块级纵向布局 + `white-space:pre-wrap; word-break:break-word;
+   overflow-wrap:anywhere`，`width:100%; box-sizing:border-box`，
+   固定 `max-height` + `overflow-y:auto`，等宽字体；
+2. **错误框** —— 保持 0.2.17 的「简洁中文摘要 + 查看详情折叠原始异常」；
+3. **状态一致性** —— 副标题按真实状态（受限时不再说「可以预览」）、
+   徽章与当前错误一致（有 `last_error` 即「出错」）、残留绿提示清除；
+4. **黄色横幅不再跨 Tab 重复** —— 两个横幅都移进概览卡片内，压成单行
+   （省略号截断 + 紧凑字号），其余 Tab 不再占块；
+5. **自检/诊断长文本** —— 独立滚动区。
+
+### 校验
+
+- **78 个离线测试全部通过**，`ruff` 无告警；
+- 新增/更新断言：421 必须是 `BackendError` **且不是** `AuthRequiredError`、
+  二次验证仍是 `AuthRequiredError`、无关异常原样返回；
+- 页面冒烟：横幅只在概览、顶部无横幅、4 Tab、登录浮层、日志块级断词、
+  自检滚动区、`status.library_restricted` 均在。
+
+### 版本说明
+
+**0.3.0 仍保留给「自动同步子开关 + WorkManager」**，本版为 0.2.18。
+
 ## 0.2.17 — 2026-12-19
 
 ### P0 一：登录 `-900007`（Failed to initiate srp authentication）
