@@ -2,6 +2,95 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.3.0 — 2026-12-20（夜间自主长任务）
+
+本次为夜间自主推进，含 #3（自动同步子开关 + WorkManager）故升 **0.3.0**。
+共 12 个 commit，测试从 87 → **114**。
+
+### P0-1 421 根因：pyicloud 从不打开 web 会话（最重要）
+
+读完 pyicloud 登录链路后定位到真正缺口：
+
+- `authenticate()` 只走 idmsa SRP+2FA 与 `setup/ws/1/accountLogin`；
+  `_update_state()` 只拷贝 dsid 与 webservices，**不设 cookie**；
+- `_home_endpoint`（www.icloud.com）**只用作 header 的 Origin/Referer，
+  从不发请求**；
+- `X-APPLE-WEBAUTH-TOKEN/-USER/ID-SESSION-TOKEN` 在 pyicloud 里**只读不写**，
+  只能由 Apple 的 Set-Cookie 下发 —— 而 web 会话从没打开，票永远拿不到。
+
+叠加 `session._raise_error` 会在 `requires_2sa` 为真时把缺票 421 翻译成
+`PyiCloud2SARequiredException`，被我们当 auth error 清登录态 ——
+**缺 web 票被误读成死会话**，这才是反复掉登录的真正链路。
+
+**修复**：`establish_web_session()` 主动 GET web 首页（.com/.cn 按区域推断），
+让 Apple 下发票并自动落盘；`ensure_web_session()` 先重放 accountLogin/trust
+再回退到 web 访问。
+
+### P0-2 分片端点探测
+
+`probe_shard_endpoint()` 按 p0/p1/p24.. 有限候选试，找到可用分片就切换，
+失败回滚原端点。诊断只含主机名与状态码。
+
+### P0-3 2FA/2SA 门控
+
+从 cookie 新建的服务若 2SA 未完成，挡住照片接口；登录流程交出的对象不受
+残留标志影响。
+
+### P0-4 文件权限与原子写入
+
+新增 `src/igsync/security.py`：
+
+- 状态库与 `-wal/-shm/-journal` 一律 0600；cookie/状态目录 0700/0600；
+- `atomic_write_text`（临时文件 + fsync + rename），崩溃不落半截；
+- 覆盖安装/重启后读状态时顺手收紧。
+
+### P0-5/6 421 分类与诊断
+
+- 421/缺票 → `BackendError`（保留登录态）；只有真 401/invalid token 清号；
+- `/api/status` 新增 `web_home`、`web_session_codes`、`shard_tried`、
+  `shard_redirected`、`trusted_session`，连同 cookie 键名/域/区域。
+
+### P0-7 测试覆盖
+
+421 保留登录态、401 清号、分片切换与回滚、web 会话补全、cookie 权限、
+原子写入、脱敏规则。
+
+### P0-8 WebView 登录兜底
+
+**仅输出方案，未硬塞**（见 NIGHTLY_REPORT）：需自建 WebView 拦截 Set-Cookie，
+风险在于 cookie 需写入 pyicloud 的 LWPCookieJar 且无法验证域归属，
+建议作为可选实验入口而非默认路径。
+
+### P1 #3 自动同步子开关 + WorkManager
+
+- **子开关**：仅 Wi-Fi（手动也遵守，不烧流量）/ 仅充电（手动可无视）/
+  定时 6·12·24h（归一化校验）；
+- **混合架构**：WorkManager `PeriodicWorkRequest` 管周期与约束
+  （UNMETERED + BATTERY_NOT_LOW），大文件传输仍由 `SyncService` 前台服务承载；
+- **调度同步**：保存配置即注册/重排/取消，注销登录一并注销 worker；
+- **引导**：Android 13+ 通知权限（原有）+ 电池优化白名单（新增）。
+
+### P2 安全与 CI
+
+- `security.redact()`：邮箱按 `z***@gmail.com`、token/cookie/密码键值对、
+  长十六进制一律遮蔽；应用到原始鉴权错误、任务失败、登录失败日志；
+- `scripts/check_version.py`：五处版本对齐检查，退出码非 0 表示不一致；
+- `.github/workflows/ci.yml`：ruff / pytest / JS 语法 / 元素 ID 一致性 / 版本一致性。
+
+### UI（设计研究驱动）
+
+- **深色改 tonal elevation**：阴影在深色里不可见（HIG 材料研究），改用表面色；
+- **深色蓝灰 #131418**：纯黑高对比对畏光/暗光不友好（ACM 低对比研究）；
+- **无障碍焦点环**：`:focus-visible` 描边 + M3 按压状态层；
+- 圆角对齐 M3 Medium（12px 控件 / 16px 卡片），统计数字等宽微调；
+- 登录三处体验：受限横幅中性、重发 60s 倒计时冷却、登录 15/75s 进度提示。
+
+### 校验
+
+- **114 个离线测试通过**（87 → 114），`ruff` 全过；
+- 版本一致性脚本通过；JS 语法与元素 ID 校验通过；
+- APK 内 dex 探针：WorkManager/SyncWorker/SyncScheduler/通知权限/电池引导全过。
+
 ## 0.2.22 — 2026-12-20
 
 按真机三张截图修登录流程的三处体验问题。
