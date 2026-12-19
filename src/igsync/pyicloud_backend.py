@@ -71,17 +71,21 @@ def _api_errors() -> Iterator[None]:
 
 
 class PyiCloudBackend:
-    def __init__(self, config: Config) -> None:
+    def __init__(self, config: Config, api: Any = None) -> None:
         self.config = config
-        self._api = None
+        # 登录流程刚建好的对象直接拿来用：Cookie 重新协商一旦不满足
+        # （token / 信任状态），就会报 No password set 并把会话清掉。
+        self._api = api
         self._photos = None
         self._album = None
         self._photo_cache: OrderedDict[str, Any] = OrderedDict()
 
     def connect(self) -> None:
-        if self._api is not None:
+        if self._api is not None and self._photos is not None:
             return
-        api = create_service(self.config, password=None)
+        api = self._api
+        if api is None:
+            api = create_service(self.config, password=None)
         if getattr(api, "requires_2fa", False) or getattr(api, "requires_2sa", False):
             raise AuthRequiredError(
                 "iCloud 会话需要二次验证，请运行 `igsync login` 完成登录。"

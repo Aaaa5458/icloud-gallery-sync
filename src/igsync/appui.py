@@ -90,8 +90,10 @@ class SyncController:
                 controller._append_log(record)
 
         handler = _Sink()
-        handler.setLevel(logging.INFO)
+        handler.setLevel(logging.DEBUG)
         logging.getLogger("igsync").addHandler(handler)
+        # 让 pyicloud 的会话/认证诊断也进到「日志」页
+        logging.getLogger("pyicloud").addHandler(handler)
         self._log_handler = handler
 
     def _append_log(self, record: logging.LogRecord) -> None:
@@ -189,6 +191,8 @@ class SyncController:
             config = load_config(self.config_path)
             level = getattr(logging, config.log_level.upper(), logging.INFO)
             logging.getLogger("igsync").setLevel(level)
+            # 会话复用失败的原因只在 pyicloud 的 debug 里，接进日志便于定位
+            logging.getLogger("pyicloud").setLevel(logging.DEBUG)
             with ProcessLock(Path(config.state_dir) / "sync.lock"):
                 state = State(config.state_db_path)
                 backend = self._backend_factory(config)
@@ -254,6 +258,9 @@ class AppWebApp(LoginWebApp):
         self.session_notice: str | None = None
         self.controller = SyncController(
             config_path,
+            backend_factory=lambda cfg: PyiCloudBackend(
+                cfg, api=self.authenticated_api
+            ),
             media_scanner_factory=media_scanner_factory,
             on_auth_error=self._expire_session,
         )

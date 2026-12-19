@@ -64,6 +64,8 @@ class LoginWebApp:
         self.token = secrets.token_urlsafe(24)
         self.lock = threading.Lock()
         self.api: Any = None
+        # 登录成功后的已认证对象：引擎直接复用，不再依赖 Cookie 重新协商
+        self.authenticated_api: Any = None
         self.stage: str | None = None  # "2fa" | "2sa"
         self.notice: str | None = None
         self.devices: list[dict[str, Any]] = []
@@ -192,6 +194,8 @@ class LoginWebApp:
         except Exception:  # noqa: BLE001
             pass
         self.last_success = _iso_now()
+        # reset_pending 会把 self.api 清掉；先留住已认证的对象给引擎复用
+        self.authenticated_api = api
         self.reset_pending()
         return {"ok": True, "warning": "\n".join(warnings) or None}
 

@@ -163,3 +163,39 @@ def test_backend_download_falls_back_to_photo_download(tmp_path):
     backend.download(photo.id, "original", destination)
     assert destination.read_bytes() == b"from-memory"
     assert photo.downloaded_version == "original"
+
+
+def test_backend_reuses_the_authenticated_api(tmp_path, monkeypatch):
+    """A login just built a live session; the engine must not renegotiate it."""
+
+    from igsync import pyicloud_backend as pb
+    from igsync.config import Config
+
+    class _Photos:
+        pass
+
+    class _Api:
+        requires_2fa = False
+        requires_2sa = False
+        photos = _Photos()
+
+    config = Config(
+        apple_id="me@example.com",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        region="global",
+    )
+
+    # 如果走了 create_service，就会抛错——证明它根本没被调用
+    def boom(*_args, **_kwargs):
+        raise AssertionError("不应重新协商会话")
+
+    monkeypatch.setattr(pb, "create_service", boom)
+
+    backend = pb.PyiCloudBackend(config, api=_Api())
+    backend.connect()
+
+    assert backend.api is not None
+    assert backend.photos is not None
