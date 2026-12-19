@@ -90,6 +90,12 @@ def create_service(config: Config, password: str | None = None):
         cls for name in connection_names if (cls := getattr(exc, name, None)) is not None
     )
     kwargs = service_kwargs(config)
+    if password is None:
+        # 引擎/预览路径：我们按设计不保存密码。PyiCloudService 会在读取
+        # 密码失败时直接抛错，压根走不到「复用已保存会话」那一步，
+        # 于是预览和同步都会报 No password set。先建服务再手动 authenticate，
+        # 让它优先复用 cookie 目录里的会话。
+        kwargs["authenticate"] = False
     try:
         service = PyiCloudService(password=password, **kwargs)
     except auth_errors as error:
@@ -97,6 +103,19 @@ def create_service(config: Config, password: str | None = None):
     except connection_errors as error:
         raise BackendError(str(error)) from error
     apply_request_timeout(service)
+    if password is None:
+        try:
+            service.authenticate()
+        except auth_errors as error:
+            raise AuthRequiredError(
+                f"会话已过期或不可用，请重新登录：{error}"
+            ) from error
+        except connection_errors as error:
+            raise BackendError(str(error)) from error
+        except Exception as error:  # noqa: BLE001
+            raise AuthRequiredError(
+                f"会话已过期或不可用，请重新登录：{error}"
+            ) from error
     return service
 
 

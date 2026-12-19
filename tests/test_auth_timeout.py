@@ -51,3 +51,83 @@ def test_application_is_idempotent() -> None:
 def test_missing_session_is_tolerated() -> None:
     auth.apply_request_timeout(_NoSession())
     auth.apply_request_timeout(object())
+
+
+def test_service_without_password_reuses_session(tmp_path, monkeypatch):
+    """The engine never stores a password; it must lean on the saved session."""
+
+    from igsync import auth as _auth
+
+    seen: dict = {}
+
+    class _Service:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+            self.authenticated = False
+
+        def authenticate(self):
+            self.authenticated = True
+
+        session = _Session()
+
+    # create_service 是函数内延迟导入，所以要 patch 模块属性本身
+    import pyicloud as _pyicloud
+
+    monkeypatch.setattr(
+        _pyicloud, "PyiCloudService", lambda **kwargs: _Service(**kwargs)
+    )
+
+    config = _auth.Config(
+        apple_id="me@example.com",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        region="global",
+    )
+
+    service = _auth.create_service(config, password=None)
+
+    # 不读密码，而是交给 authenticate 去复用 cookie
+    assert seen["authenticate"] is False
+    assert service.authenticated is True
+    # 仍然套上了请求超时
+    assert service.session.request("GET", "https://example.com") == _auth.REQUEST_TIMEOUT
+
+
+def test_service_with_password_authenticates_inline(tmp_path, monkeypatch):
+    from igsync import auth as _auth
+
+    seen: dict = {}
+
+    class _Service:
+        def __init__(self, **kwargs):
+            seen.update(kwargs)
+            self.authenticated = False
+
+        def authenticate(self):
+            self.authenticated = True
+
+        session = _Session()
+
+    # create_service 是函数内延迟导入，所以要 patch 模块属性本身
+    import pyicloud as _pyicloud
+
+    monkeypatch.setattr(
+        _pyicloud, "PyiCloudService", lambda **kwargs: _Service(**kwargs)
+    )
+
+    config = _auth.Config(
+        apple_id="me@example.com",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        region="global",
+    )
+
+    service = _auth.create_service(config, password="secret")
+
+    # 登录路径仍是一次性带密码建服务
+    assert seen.get("authenticate") is not False
+    assert service.authenticated is False

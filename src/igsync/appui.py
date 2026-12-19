@@ -622,7 +622,8 @@ header .sub { font-size:var(--fs-cap); color:var(--muted); margin-top:1px; }
 /* 账号胶囊 */
 .avatar { display:inline-flex; align-items:center; justify-content:center;
   width:19px; height:19px; border-radius:50%; flex:0 0 auto;
-  background:var(--text); color:var(--card); font-size:11px; font-weight:700; }
+  background:var(--line); color:var(--text); font-size:11px; font-weight:700;
+  border:1px solid var(--hair); }
 .acct { position:relative; margin-left:auto; }
 .pill { display:inline-flex; align-items:center; gap:7px; min-height:34px;
         padding:0 13px; border-radius:99px; border:1px solid var(--line);
@@ -1280,8 +1281,11 @@ function renderStatus(d) {
   if (!logged) $("gate-hint").textContent = "请先登录 Apple 账号";
   else if (insufficient) $("gate-hint").textContent = "剩余空间不足，请先释放空间或改用「只下载最近 N 天」";
   $("btn-plan").disabled = d.busy || !logged;
-  $("btn-sync").textContent = d.busy ? "同步中…" : "同步一次";
-  $("btn-sync").classList.toggle("busy", !!d.busy);
+  // 只有真的在传输时才叫「同步中」，预览时不能让人以为在下载
+  const transferring = d.mode === "sync" || d.mode === "auto";
+  $("btn-sync").textContent = transferring ? "同步中…" : "同步一次";
+  $("btn-sync").classList.toggle("busy", transferring);
+  $("btn-plan").textContent = d.mode === "plan" ? "预览中…" : "预览（不传输）";
   $("btn-sync").disabled = d.busy || !logged || insufficient;
   $("btn-auto").textContent = d.mode === "auto" ? "停止自动同步" : "开始自动同步";
   $("btn-auto").disabled = (d.busy && d.mode !== "auto") || !logged || insufficient;
