@@ -18,7 +18,7 @@
 
 ## 当前状态
 
-0.2.5：
+0.2.6：
 
 - **安卓 App（APK）**：图形界面登录、同步范围选择、预览/同步/自动同步、日志，
   前台服务常驻、开机自动恢复、系统媒体扫描；内嵌完整同步引擎；
@@ -37,6 +37,8 @@
   弹层；状态改 2×2 细分隔线网格，黑白灰 chrome，每屏至多一个实心主按钮；
 - **验证码渲染修复**：登录提示改写在浮层内（原被遮罩盖住）；发码后不再丢失
   等待态；按投递方式给出引导文案，2FA / 2SA 分别渲染；
+- **登录不再挂死**：pyicloud 请求默认无超时，Apple 端点一卡 `/api/login` 就
+  永不返回；现统一加 15s 连接 / 60s 读取上限，登录按钮同步显示已耗时；
 - WebView 配置 `onShowFileChooser` 文件选择回调；
 - 53 个离线测试全部通过（用带内容寻址上传的模拟 iCloud 后端，覆盖下载、上传、重复内容、
   Live Photo 资源、删除墓碑、冲突命名、失败重试、空间保护、预览、控制台接口、
@@ -92,7 +94,7 @@ igsync init --apple-id you@example.com --region cn
 ```
 
 也可以从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud_gallery_sync-0.2.5-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
+`icloud_gallery_sync-0.2.6-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
 得到的命令都是 `igsync`。
 
 `region` 可选 `auto` / `cn` / `global`。中国大陆账号请显式使用 `cn`。`auto` 只是沿用
@@ -151,7 +153,7 @@ igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
 ### 方式一：直接安装 App（推荐）
 
 从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud-gallery-sync-v0.2.5-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
+`icloud-gallery-sync-v0.2.6-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
 首次启动会引导你授权：
 
 - **所有文件访问**：读写手机相册目录（`/sdcard/DCIM`、`/sdcard/Pictures`）；
