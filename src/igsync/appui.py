@@ -792,10 +792,10 @@ button.block { width:100%; }
   border:1px solid var(--line); border-radius:var(--r-ctl); white-space:pre-wrap;
   word-break:break-all; font:var(--fs-cap)/1.8 ui-monospace,Menlo,Consolas,monospace; }
 
-#message { min-height:1.2em; margin:var(--s2) 0 0; font-size:var(--fs-cap);
-  white-space:pre-wrap; }
-#message.error { color:var(--danger); }
-#message.ok { color:var(--ok); }
+#message, #login-msg { min-height:1.2em; margin:var(--s2) 0 0;
+  font-size:var(--fs-cap); white-space:pre-wrap; }
+#message.error, #login-msg.error { color:var(--danger); }
+#message.ok, #login-msg.ok { color:var(--ok); }
 
 /* ---- 底部导航 ---- */
 .tabbar { position:fixed; left:0; right:0; bottom:0; z-index:30; max-width:560px;
@@ -1005,6 +1005,7 @@ button.block { width:100%; }
       <h2>登录 Apple 账号</h2>
       <button type="button" class="sheet-close" id="login-close">关闭</button>
     </div>
+    <p id="login-msg" role="status"></p>
 
     <label>Apple ID
       <input id="email" type="email" autocomplete="username" inputmode="email"
@@ -1070,7 +1071,13 @@ button.block { width:100%; }
 <script>
 const $ = (id) => document.getElementById(id);
 const msg = (text, kind) => {
-  const el = $("message");
+  // 浮层是全屏遮罩，会盖住概览里的 #message，所以登录期间消息写进浮层内
+  const sheet = $("login-section");
+  const inSheet = sheet && !sheet.hidden;
+  const el = inSheet ? $("login-msg") : $("message");
+  const other = inSheet ? $("message") : $("login-msg");
+  other.textContent = "";
+  other.className = "";
   el.textContent = text || "";
   el.className = kind || "";
 };
@@ -1389,9 +1396,7 @@ async function refresh() {
     renderStatus(d);
     await refreshLogs();
     if (d.stage === "2fa") {
-      if (!loginDismissed) $("login-section").hidden = false;
-      $("twofa-section").hidden = false;
-      $("twofa-notice").textContent = d.notice || "";
+      showTwoFactor(d);
     } else if (d.stage === "2sa") {
       if (!loginDismissed) $("login-section").hidden = false;
       $("twosa-section").hidden = false;
@@ -1778,9 +1783,8 @@ $("login-button").addEventListener("click", async () => {
       $("acct-menu").hidden = true;
       msg(data.warning || "登录成功。", data.warning ? "" : "ok");
     } else if (data.stage === "2fa") {
-      $("twofa-section").hidden = false;
-      $("twofa-notice").textContent = data.notice || "";
-      msg("请输入受信任设备上显示的验证码。");
+      showTwoFactor(data);
+      msg(data.notice || "验证码已发送至受信任设备。", "ok");
     } else if (data.stage === "2sa") {
       $("twosa-section").hidden = false;
       const sel = $("twosa-device");
@@ -1797,6 +1801,29 @@ $("login-button").addEventListener("click", async () => {
   } catch (e) { msg(e.message, "error"); }
   finally { $("login-button").disabled = false; }
 });
+
+const TWO_FACTOR_HINT = {
+  device: "验证码已发送至受信任设备。",
+  device_push: "验证码已发送至受信任设备。",
+  sms: "验证码已发送至你的手机号。",
+  phone: "验证码已发送至你的手机号。",
+  security_key: "此账号要求安全密钥，网页端无法完成；请改用 iCloud 客户端，"
+    + "或在受信任设备上确认后重试。",
+};
+
+// 登录接口返回 2FA 时立即切换到验证码步骤
+function showTwoFactor(data) {
+  $("login-section").hidden = false;
+  loginDismissed = false;
+  $("twofa-section").hidden = false;
+  $("twosa-section").hidden = true;
+  const method = data && data.method;
+  $("twofa-notice").textContent =
+    (data && data.notice) || TWO_FACTOR_HINT[method] || TWO_FACTOR_HINT.device;
+  const input = $("twofa-code");
+  input.value = "";
+  input.focus();
+}
 
 $("twofa-submit").addEventListener("click", async () => {
   msg("正在验证…");

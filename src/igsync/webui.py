@@ -45,6 +45,18 @@ def _session_exists(cookie_dir: str) -> bool:
     return any(path.glob("*.cookiejar")) or any(path.glob("*.session"))
 
 
+#: 按投递方式给出的默认提示，避免页面留白。
+_DEFAULT_2FA_NOTICE = {
+    "device": "验证码已发送至受信任设备。",
+    "device_push": "验证码已发送至受信任设备。",
+    "trusted_device": "验证码已发送至受信任设备。",
+    "sms": "验证码已发送至你的手机号。",
+    "phone": "验证码已发送至你的手机号。",
+    "security_key": "此账号要求安全密钥，网页端无法完成；"
+                    "请改用 iCloud 客户端，或在受信任设备上确认后重试。",
+}
+
+
 class LoginWebApp:
     def __init__(self, config: Config, config_path: str) -> None:
         self.config = config
@@ -104,6 +116,8 @@ class LoginWebApp:
                 },
                 "stage": self.stage,
                 "notice": self.notice,
+                "method": self._two_factor_method(self.api)
+                if self.stage == "2fa" and self.api is not None else None,
                 "devices": self._device_names() if self.stage == "2sa" else [],
                 "code_sent": self.sent_device_index is not None,
                 "pending_email": self.pending_email,
@@ -209,18 +223,25 @@ class LoginWebApp:
                 return {"ok": False, "stage": "2sa", "devices": self._device_names(),
                         "notice": self.notice}
             if getattr(api, "requires_2fa", False):
+                method = self._two_factor_method(api)
+                # 验证码可能已经发出（Apple 在认证阶段就会投递）。此后任何失败
+                # 都必须保留等待态，否则前端拿不到 stage，页面就不会出现输入框。
                 try:
                     self._request_two_factor(api)
-                except WebError:
-                    self.reset_pending()
-                    raise
+                    notice = (
+                        self._notice_from_api(api)
+                        or _DEFAULT_2FA_NOTICE.get(method)
+                        or "验证码已发送至受信任设备。"
+                    )
+                except WebError as error:
+                    notice = str(error)
                 self.api = api
                 self.stage = "2fa"
-                self.notice = (
-                    self._notice_from_api(api)
-                    or "Apple 已向你的受信任设备发送验证码（或要求你在设备上确认）。"
-                )
-                return {"ok": False, "stage": "2fa", "notice": self.notice}
+                self.notice = notice
+                return {
+                    "ok": False, "stage": "2fa", "notice": self.notice,
+                    "method": method,
+                }
             result = self._finish(api)
             return result
 

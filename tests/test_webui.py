@@ -112,3 +112,64 @@ def test_device_names_are_private_enough(tmp_path):
         SimpleNamespace(),
     ]
     assert app._device_names() == ["iPhone", "未知设备"]
+
+
+def _app_for(tmp_path, monkeypatch, api):
+    config_path = tmp_path / "config.json"
+    config = Config(
+        apple_id="old@example.com",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        region="global",
+    )
+    save_config(config, str(config_path))
+    monkeypatch.setattr(webui, "create_service", lambda cfg, password=None: api)
+    return webui.LoginWebApp(load_config(str(config_path)), str(config_path))
+
+
+def test_login_returns_delivery_method(tmp_path, monkeypatch):
+    """The front end needs the delivery method to word the prompt correctly."""
+
+    api = _FakeApi()
+    app = _app_for(tmp_path, monkeypatch, api)
+
+    result = app.login("new@example.com", "password", "global")
+    assert result["ok"] is False
+    assert result["stage"] == "2fa"
+    assert result["method"] == "trusted_device"
+    assert app.status()["method"] == "trusted_device"
+    assert app.status()["stage"] == "2fa"
+
+
+def test_stage_survives_failed_delivery(tmp_path, monkeypatch):
+    """A code may already be out; losing the stage hides the code box."""
+
+    api = _FakeApi()
+    api.two_factor_delivery_method = lambda: "security_key"
+    app = _app_for(tmp_path, monkeypatch, api)
+
+    result = app.login("new@example.com", "password", "global")
+
+    # 仍进入等待态，前端才能渲染验证码/引导区
+    assert result["stage"] == "2fa"
+    assert app.stage == "2fa"
+    assert result["method"] == "security_key"
+    # 引导文案不留白
+    assert "安全密钥" in result["notice"]
+    assert app.status()["stage"] == "2fa"
+    assert app.status()["method"] == "security_key"
+
+
+def test_2fa_notice_never_blank(tmp_path, monkeypatch):
+    """Whatever the delivery method, the user always gets a sentence."""
+
+    for method in (None, "device", "sms", "security_key", "unknown-way"):
+        api = _FakeApi()
+        api.two_factor_delivery_method = lambda m=method: m
+        api.two_factor_delivery_notice = lambda: None
+        app = _app_for(tmp_path / f"m-{method}", monkeypatch, api)
+        result = app.login("a@example.com", "pw", "global")
+        assert result["stage"] == "2fa", method
+        assert (result["notice"] or "").strip(), method
