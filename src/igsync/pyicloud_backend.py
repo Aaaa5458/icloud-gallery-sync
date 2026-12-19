@@ -84,9 +84,16 @@ class PyiCloudBackend:
         if self._api is not None and self._photos is not None:
             return
         api = self._api
+        # 登录流程交出来的对象已经通过了 2FA，但 pyicloud 的 requires_2fa
+        # 标志不会因验证通过而复位（_auth_data 非空就一直为真）。
+        # 对它再判一次会把可用会话误判成「需要二次验证」，于是刚登录就掉。
+        provided = api is not None
         if api is None:
             api = create_service(self.config, password=None)
-        if getattr(api, "requires_2fa", False) or getattr(api, "requires_2sa", False):
+        if not provided and (
+            getattr(api, "requires_2fa", False)
+            or getattr(api, "requires_2sa", False)
+        ):
             raise AuthRequiredError(
                 "iCloud 会话需要二次验证，请运行 `igsync login` 完成登录。"
             )

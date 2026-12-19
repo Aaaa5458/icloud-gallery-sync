@@ -1128,11 +1128,12 @@ button.block { width:100%; }
 <div id="login-section" class="sheet" hidden>
   <div class="sheet-panel">
     <div class="sheet-head">
-      <h2>登录 Apple 账号</h2>
+      <h2 id="login-title">登录 Apple 账号</h2>
       <button type="button" class="sheet-close" id="login-close">关闭</button>
     </div>
     <p id="login-msg" role="status"></p>
 
+    <div id="login-creds">
     <label>Apple ID
       <input id="email" type="email" autocomplete="username" inputmode="email"
              placeholder="you@example.com"></label>
@@ -1154,6 +1155,8 @@ button.block { width:100%; }
     <p class="hint" style="margin-top:12px">密码只发送到本机 127.0.0.1 的这个页面，
       仅用于本次 Apple 登录，不会写入配置文件、状态库或日志。
       登录成功后只保存会话 Cookie。</p>
+
+    </div>
 
     <div id="twofa-section" hidden>
       <hr class="divider">
@@ -1716,6 +1719,19 @@ $("btn-diag").addEventListener("click", async () => {
 // ---- 登录浮层（独立弹层，不再页内展开） -------------------------
 let loginDismissed = false;
 
+// 登录与验证码分两步：进验证码时收起账号表单，让输入框顶到最上面
+function setLoginStep(step) {
+  const creds = $("login-creds");
+  const title = $("login-title");
+  if (step === "code") {
+    creds.hidden = true;
+    title.textContent = "输入验证码";
+  } else {
+    creds.hidden = false;
+    title.textContent = "登录 Apple 账号";
+  }
+}
+
 function openLoginSheet() {
   $("login-section").hidden = false;
   loginDismissed = false;
@@ -1804,6 +1820,7 @@ $("acct-pill").addEventListener("click", (event) => {
     return;
   }
   loginDismissed = false;
+  setLoginStep("credentials");
   openLoginSheet();
   $("email").focus();
 });
@@ -2005,6 +2022,7 @@ function showTwoFactor(data, fresh) {
   loginDismissed = false;
   $("twofa-section").hidden = false;
   $("twosa-section").hidden = true;
+  setLoginStep("code");
   const method = data && data.method;
   $("twofa-notice").textContent =
     (data && data.notice) || TWO_FACTOR_HINT[method] || TWO_FACTOR_HINT.device;
@@ -2052,6 +2070,7 @@ $("twofa-cancel").addEventListener("click", async () => {
   try {
     await call("/api/cancel", {});
     $("twofa-section").hidden = true;
+    setLoginStep("credentials");
     msg("已取消这次登录。");
   } catch (e) { msg(e.message, "error"); }
 });
@@ -2081,6 +2100,7 @@ $("twosa-cancel").addEventListener("click", async () => {
     await call("/api/cancel", {});
     $("twosa-section").hidden = true;
     $("twosa-form").hidden = true;
+    setLoginStep("credentials");
     msg("已取消这次登录。");
   } catch (e) { msg(e.message, "error"); }
 });

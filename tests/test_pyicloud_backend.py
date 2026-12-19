@@ -199,3 +199,67 @@ def test_backend_reuses_the_authenticated_api(tmp_path, monkeypatch):
 
     assert backend.api is not None
     assert backend.photos is not None
+
+
+def test_provided_api_is_not_rejected_for_stale_2fa_flag(tmp_path, monkeypatch):
+    """pyicloud never clears requires_2fa after a successful challenge."""
+
+    from igsync import pyicloud_backend as pb
+    from igsync.config import Config
+
+    class _Photos:
+        pass
+
+    class _Api:
+        # 登录刚过完 2FA，标志仍为真——这正是真机上看到的样子
+        requires_2fa = True
+        requires_2sa = False
+        photos = _Photos()
+
+    config = Config(
+        apple_id="me@example.com",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        region="global",
+    )
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("不应重新协商会话")
+
+    monkeypatch.setattr(pb, "create_service", boom)
+
+    backend = pb.PyiCloudBackend(config, api=_Api())
+    backend.connect()          # 不该抛「需要二次验证」
+    assert backend.photos is not None
+
+
+def test_cookie_path_still_requires_a_completed_challenge(tmp_path, monkeypatch):
+    """A service built from the cookie jar must still refuse a 2FA wall."""
+
+    from igsync import pyicloud_backend as pb
+    from igsync.config import Config
+    from igsync.errors import AuthRequiredError
+
+    class _Api:
+        requires_2fa = True
+        requires_2sa = False
+
+    config = Config(
+        apple_id="me@example.com",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        region="global",
+    )
+
+    monkeypatch.setattr(pb, "create_service", lambda cfg, password=None: _Api())
+
+    backend = pb.PyiCloudBackend(config)
+    try:
+        backend.connect()
+        raise AssertionError("应当拒绝未完成二次验证的会话")
+    except AuthRequiredError:
+        pass
