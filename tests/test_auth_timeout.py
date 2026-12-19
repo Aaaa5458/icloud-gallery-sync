@@ -131,3 +131,89 @@ def test_service_with_password_authenticates_inline(tmp_path, monkeypatch):
     # 登录路径仍是一次性带密码建服务
     assert seen.get("authenticate") is not False
     assert service.authenticated is False
+
+
+def test_transient_srp_error_is_detected():
+    from igsync import auth as _auth
+
+    assert _auth._is_transient_srp_error(
+        Exception("Failed to initiate srp authentication.")
+    )
+    assert _auth._is_transient_srp_error(
+        Exception("PyiCloudAPIResponseException: (400): -900007")
+    )
+    # 密码错误不能被当成瞬时错误重试，否则会加速锁号
+    assert not _auth._is_transient_srp_error(Exception("Invalid password"))
+    assert not _auth._is_transient_srp_error(Exception("2FA required"))
+
+
+def test_srp_failure_retries_once_then_succeeds(tmp_path, monkeypatch):
+    import pyicloud as _pyicloud
+
+    from igsync import auth as _auth
+
+    calls = {"n": 0}
+
+    class _Service:
+        session = _Session()
+
+        def authenticate(self):
+            pass
+
+    def fake(**kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise _pyicloud.exceptions.PyiCloudFailedLoginException(
+                "Failed to initiate srp authentication."
+            )
+        return _Service()
+
+    monkeypatch.setattr(_pyicloud, "PyiCloudService", fake)
+    monkeypatch.setattr(_auth.time, "sleep", lambda _s: None)
+
+    config = _auth.Config(
+        apple_id="me@example.com",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        region="global",
+    )
+
+    service = _auth.create_service(config, password="secret")
+    assert calls["n"] == 2
+    assert service is not None
+
+
+def test_srp_failure_gives_up_after_one_retry(tmp_path, monkeypatch):
+    import pyicloud as _pyicloud
+
+    from igsync import auth as _auth
+
+    calls = {"n": 0}
+
+    def fake(**kwargs):
+        calls["n"] += 1
+        raise _pyicloud.exceptions.PyiCloudFailedLoginException(
+            "Failed to initiate srp authentication."
+        )
+
+    monkeypatch.setattr(_pyicloud, "PyiCloudService", fake)
+    monkeypatch.setattr(_auth.time, "sleep", lambda _s: None)
+
+    config = _auth.Config(
+        apple_id="me@example.com",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        region="global",
+    )
+
+    try:
+        _auth.create_service(config, password="secret")
+        raise AssertionError("应当抛出 AuthRequiredError")
+    except _auth.AuthRequiredError:
+        pass
+    # 只重试一次，不会无限重试
+    assert calls["n"] == 2

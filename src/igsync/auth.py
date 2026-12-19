@@ -9,6 +9,7 @@ password in the OS keyring so the daemon can re-authenticate unattended.
 from __future__ import annotations
 
 import getpass
+import logging
 import sys
 import time
 from collections.abc import Callable
@@ -54,6 +55,16 @@ def apply_request_timeout(service: Any, timeout: tuple[float, float] = REQUEST_T
         setattr(session, name, wrap(original))
 
 
+logger = logging.getLogger("igsync.auth")
+
+
+def _is_transient_srp_error(error: Exception) -> bool:
+    """Apple 的 SRP 发起失败是瞬时的；密码错误不会长这样。"""
+
+    text = str(error).lower()
+    return "srp" in text or "-900007" in text
+
+
 def service_kwargs(config: Config) -> dict:
     china_mainland = None if config.region == "auto" else config.region == "cn"
     return {
@@ -91,6 +102,23 @@ def create_service(config: Config, password: str | None = None):
         cls for name in connection_names if (cls := getattr(exc, name, None)) is not None
     )
     kwargs = service_kwargs(config)
+    if password is not None:
+        # Apple 偶发在 SRP 发起阶段直接回 400（-900007），第二次就好。
+        # 只对这种明确的瞬时错误重试一次，避免把密码错误也重试成锁号。
+        for attempt in (1, 2):
+            try:
+                service = PyiCloudService(password=password, **kwargs)
+                break
+            except auth_errors as error:
+                if attempt == 1 and _is_transient_srp_error(error):
+                    logger.info("SRP initiation failed, retrying once: %s", error)
+                    time.sleep(2.0)
+                    continue
+                raise AuthRequiredError(str(error)) from error
+            except connection_errors as error:
+                raise BackendError(str(error)) from error
+        apply_request_timeout(service)
+        return service
     if password is None:
         # 引擎/预览路径：我们按设计不保存密码。PyiCloudService 会在读取
         # 密码失败时直接抛错，压根走不到「复用已保存会话」那一步，
