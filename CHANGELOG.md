@@ -2,6 +2,41 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.2.15 — 2026-12-19
+
+### 修复：`Missing X-APPLE-WEBAUTH-TOKEN cookie`（421）
+
+真机现象：预览报
+`Authentication required for Account. (421): {"error":"Missing X-APPLE-WEBAUTH-TOKEN cookie"}`。
+
+**根因**：pyicloud 的 `_validate_token()` 硬性要求 `X-APPLE-WEBAUTH-TOKEN`，
+但**登录流程从不校验 token**，于是没有任何环节检查它是否被捕获——
+缺失要到真正调接口时才暴露。0.2.14 修掉 `requires_2fa` 误判后，
+这个更底层的问题就露出来了。
+
+**修复**：
+
+- `PyiCloudBackend` 在碰接口前**检查该 cookie**；缺失时依次尝试
+  `_authenticate_with_token()` 与 `trust_session()` 各一次重建，
+  每步结果写进日志（`cookie 已恢复` / 失败原因）；
+- `_finish` 在登录完成的那一刻**记录 cookie 是否存在**，
+  日志直接显示「存在」或「缺失（后续接口可能报 421）」，
+  不再只有事后失败；
+- Apple 的英文鉴权错误翻译为
+  **「会话凭证缺失或已失效（Apple 返回 421），请退出后重新登录。」**，
+  与鉴权无关的错误原样返回，不吞成登录问题。
+
+### 校验
+
+- **76 个离线测试全部通过**，`ruff` 无告警；
+- 新增 2 个用例：cookie 存在性判定（有 / 无 / 无 session 三种）、
+  421 错误翻译与「非鉴权错误不被吞」的边界；
+- 0.2.14 的登录分步与 `requires_2fa` 误判修复保持不变。
+
+### 版本说明
+
+**0.3.0 仍保留给「自动同步子开关 + WorkManager」**，本版为 0.2.15。
+
 ## 0.2.14 — 2026-12-19
 
 ### 修复：日志终于说出真相 —— `iCloud 会话需要二次验证`
