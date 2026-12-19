@@ -227,3 +227,49 @@ def test_partial_login_is_not_reported_as_logged_in(tmp_path):
 
     app.config = _replace(app.config, apple_id="me@example.com")
     assert app.status()["session_exists"] is True
+
+
+def test_resend_2fa_has_sixty_second_cooldown(tmp_path, monkeypatch):
+    """点一次后 60 秒内不能再点，倒计时结束才恢复。"""
+
+    api = _FakeApi()
+    app = _app_for(tmp_path, monkeypatch, api)
+    app.login("new@example.com", "password", "global")
+    assert app.stage == "2fa"
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(webui.time, "time", lambda: clock["now"])
+
+    # 登录阶段的后台补发是异步线程，这里只看 resend 自己造成的增量
+    before = api.requested
+    first = app.resend_2fa()
+    assert first["ok"] is True
+    assert first["cooldown"] == 60
+    assert api.requested == before + 1
+
+    # 冷却期内再点 → 明确报剩余秒数，且不再发第二次
+    clock["now"] += 10
+    try:
+        app.resend_2fa()
+        raise AssertionError("冷却期内应当被拒绝")
+    except webui.WebError as error:
+        assert "秒后再重发" in str(error)
+    assert api.requested == before + 1
+
+    # 冷却结束 → 可以再发
+    clock["now"] += 61
+    again = app.resend_2fa()
+    assert again["ok"] is True
+    assert api.requested == before + 2
+
+
+def test_resend_cooldown_resets_on_cancel(tmp_path, monkeypatch):
+    """取消登录后冷却一并清掉，下次登录不受上一轮影响。"""
+
+    api = _FakeApi()
+    app = _app_for(tmp_path, monkeypatch, api)
+    app.login("new@example.com", "password", "global")
+    app.resend_2fa()
+    assert app._resend_cooldown_until > 0
+    app.cancel()
+    assert app._resend_cooldown_until == 0.0

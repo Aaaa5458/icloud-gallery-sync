@@ -91,6 +91,7 @@ class LoginWebApp:
         self.lock = threading.Lock()
         self.api: Any = None
         self._srp_cooldown_until: float = 0.0
+        self._resend_cooldown_until: float = 0.0
         # 登录成功后的已认证对象：引擎直接复用，不再依赖 Cookie 重新协商
         self.authenticated_api: Any = None
         self.stage: str | None = None  # "2fa" | "2sa"
@@ -115,6 +116,7 @@ class LoginWebApp:
         self.sent_device_index = None
         self.pending_email = None
         self.pending_region = None
+        self._resend_cooldown_until = 0.0
 
     def _device_names(self) -> list[str]:
         names: list[str] = []
@@ -388,14 +390,22 @@ class LoginWebApp:
         with self.lock:
             if self.stage != "2fa" or self.api is None:
                 raise WebError("当前没有等待中的验证码。")
+            now = time.time()
+            if now < self._resend_cooldown_until:
+                remain = int(self._resend_cooldown_until - now) + 1
+                raise WebError(f"请 {remain} 秒后再重发验证码。")
             try:
                 self.api.request_2fa_code()
             except Exception as error:  # noqa: BLE001
                 raise WebError(f"重新发送失败：{error}") from error
+            self._resend_cooldown_until = time.time() + 60
             self.notice = (
                 self._notice_from_api(self.api) or "验证码已重新发送。"
             )
-            return {"ok": True, "stage": "2fa", "notice": self.notice}
+            return {
+                "ok": True, "stage": "2fa", "notice": self.notice,
+                "cooldown": 60,
+            }
 
     def send_2sa(self, index: int) -> dict[str, Any]:
         with self.lock:
@@ -837,12 +847,39 @@ $("twofa-form").addEventListener("submit", async (event) => {
     msg(e.message || String(e), "error");
   }
 });
+let resendCooldownTimer = null;
+function startResendCooldown(seconds) {
+  const btn = $("twofa-resend");
+  let left = Math.max(1, Math.min(60, Number(seconds) || 60));
+  btn.disabled = true;
+  btn.textContent = left + "s 后可重发";
+  clearInterval(resendCooldownTimer);
+  resendCooldownTimer = setInterval(() => {
+    left -= 1;
+    if (left <= 0) {
+      clearInterval(resendCooldownTimer);
+      btn.disabled = false;
+      btn.textContent = "重新发送验证码";
+      return;
+    }
+    btn.textContent = left + "s 后可重发";
+  }, 1000);
+}
 $("twofa-resend").addEventListener("click", async () => {
+  const btn = $("twofa-resend");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = "发送中…";
   try {
     const data = await call("/api/resend-2fa", {});
     $("twofa-notice").textContent = data.notice || "";
-    msg("验证码已重新发送。", "ok");
-  } catch (e) { msg(e.message || String(e), "error"); }
+    startResendCooldown(data.cooldown || 60);
+    msg("验证码已重新发送，60 秒后可再次重发。", "ok");
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = "重新发送验证码";
+    msg(e.message || String(e), "error");
+  }
 });
 $("twofa-cancel").addEventListener("click", async () => {
   try {

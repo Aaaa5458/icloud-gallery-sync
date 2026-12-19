@@ -1024,9 +1024,9 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
       <button type="button" id="session-relogin">重新登录</button>
     </div>
     <div id="restricted-notice" class="notice warn compact" hidden>
-      <span>照片库访问受限：可能开启了高级数据保护。请在 iPhone
-        「设置 → Apple 账号 → iCloud → 高级数据保护」打开
-        「在网页上访问 iCloud 数据」，再点「预览」重试。</span>
+      <span>照片库访问受限（421）：可能原因 — Web 会话未完整建立、
+        账号分区不匹配、或 iCloud 网页访问开关未开启。
+        请点「重试」，并查看日志中的 cookie 诊断。</span>
       <button type="button" id="restricted-retry">重试</button>
     </div>
     <h2 class="sec">状态 <span class="badge" id="mode-badge">…</span></h2>
@@ -2111,6 +2111,14 @@ $("login-button").addEventListener("click", async () => {
   const ticker = setInterval(() => {
     const seconds = Math.round((Date.now() - startedAt) / 1000);
     $("login-button").textContent = "登录中… " + seconds + "s";
+    // Apple 的 SRP 往返可能要几十秒；超过 15 秒就说清楚，
+    // 并告诉需要验证码的账号登录完成后会自动跳到验证码输入。
+    if (seconds === 15) {
+      msg("正在验证账号（Apple 服务器较慢时可能要 30 秒以上）…"
+        + "若此账号需要验证码，登录完成后会自动跳到输入验证码。", "");
+    } else if (seconds === 75) {
+      msg("仍在等待 Apple 响应，网络较慢；若长时间无响应可取消后重试。", "error");
+    }
   }, 1000);
   try {
     const data = await call("/api/login", {
@@ -2171,6 +2179,10 @@ function showTwoFactor(data, fresh) {
   $("twofa-section").hidden = false;
   $("twosa-section").hidden = true;
   setLoginStep("code");
+  const rbtn = $("twofa-resend");
+  clearInterval(resendCooldownTimer);
+  rbtn.disabled = false;
+  rbtn.textContent = "重新发送";
   const method = data && data.method;
   $("twofa-notice").textContent =
     (data && data.notice) || TWO_FACTOR_HINT[method] || TWO_FACTOR_HINT.device;
@@ -2207,12 +2219,39 @@ $("twofa-submit").addEventListener("click", async () => {
     $("twofa-submit").disabled = false;
   }
 });
+let resendCooldownTimer = null;
+function startResendCooldown(seconds) {
+  const btn = $("twofa-resend");
+  let left = Math.max(1, Math.min(60, Number(seconds) || 60));
+  btn.disabled = true;
+  btn.textContent = left + "s";
+  clearInterval(resendCooldownTimer);
+  resendCooldownTimer = setInterval(() => {
+    left -= 1;
+    if (left <= 0) {
+      clearInterval(resendCooldownTimer);
+      btn.disabled = false;
+      btn.textContent = "重新发送";
+      return;
+    }
+    btn.textContent = left + "s";
+  }, 1000);
+}
 $("twofa-resend").addEventListener("click", async () => {
+  const btn = $("twofa-resend");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = "发送中…";
   try {
     const data = await call("/api/resend-2fa", {});
     $("twofa-notice").textContent = data.notice || "";
-    msg("验证码已重新发送。", "ok");
-  } catch (e) { msg(e.message, "error"); }
+    startResendCooldown(data.cooldown || 60);
+    msg("验证码已重新发送，60 秒后可再次重发。", "ok");
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = "重新发送";
+    msg(e.message || String(e), "error");
+  }
 });
 $("twofa-cancel").addEventListener("click", async () => {
   try {
