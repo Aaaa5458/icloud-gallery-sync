@@ -620,6 +620,9 @@ header .sub { font-size:var(--fs-cap); color:var(--muted); margin-top:1px; }
             font-size:var(--fs-cap); color:var(--muted); }
 
 /* 账号胶囊 */
+.avatar { display:inline-flex; align-items:center; justify-content:center;
+  width:19px; height:19px; border-radius:50%; flex:0 0 auto;
+  background:var(--text); color:var(--card); font-size:11px; font-weight:700; }
 .acct { position:relative; margin-left:auto; }
 .pill { display:inline-flex; align-items:center; gap:7px; min-height:34px;
         padding:0 13px; border-radius:99px; border:1px solid var(--line);
@@ -664,6 +667,8 @@ p { margin:6px 0; }
 .stat-cell .v { font-size:var(--fs-metric); font-weight:650; margin-top:3px;
                 font-variant-numeric:tabular-nums; white-space:nowrap;
                 overflow:hidden; text-overflow:ellipsis; }
+.stat-cell .breakdown { margin-top:4px; color:var(--muted); font-weight:400;
+  font-size:var(--fs-cap); }
 .stat-line { display:flex; flex-wrap:wrap; gap:4px 14px; margin-top:var(--s2);
              padding-top:11px; border-top:.5px solid var(--hair);
              font-size:var(--fs-cap); color:var(--muted);
@@ -759,16 +764,6 @@ button.block { width:100%; }
   border:1px solid var(--line); cursor:pointer; }
 .chipbtn.on { background:var(--text); color:var(--card); border-color:var(--text); }
 
-.dirlist { display:flex; flex-direction:column; gap:6px; margin-top:8px; }
-.dirrow { display:flex; align-items:center; gap:8px; padding:8px 10px;
-  font-size:var(--fs-cap); border:1px solid var(--line); border-radius:8px; }
-.dirrow .p { flex:1; min-width:0; font-family:ui-monospace,Menlo,Consolas,monospace;
-  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.dirrow .st { flex:0 0 auto; font-weight:600; color:var(--ok); }
-.dirrow.bad .st { color:var(--danger); }
-.dirrow .del { border:0; background:transparent; color:var(--danger);
-  font-size:15px; padding:0 4px; min-height:auto; cursor:pointer; }
-
 /* ---- 日志 ---- */
 #log-box { margin:0; padding:12px; max-height:46vh; overflow:auto; background:#101012;
   border:1px solid var(--line); border-radius:var(--r-ctl); color:#c9c9cf;
@@ -792,10 +787,20 @@ button.block { width:100%; }
   border:1px solid var(--line); border-radius:var(--r-ctl); white-space:pre-wrap;
   word-break:break-all; font:var(--fs-cap)/1.8 ui-monospace,Menlo,Consolas,monospace; }
 
-#message, #login-msg { min-height:1.2em; margin:var(--s2) 0 0;
-  font-size:var(--fs-cap); white-space:pre-wrap; }
-#message.error, #login-msg.error { color:var(--danger); }
-#message.ok, #login-msg.ok { color:var(--ok); }
+#message { min-height:1.2em; margin:var(--s2) 0 0; font-size:var(--fs-cap);
+  white-space:pre-wrap; }
+#message.error { color:var(--danger); }
+#message.ok { color:var(--ok); }
+/* 浮层里的提示必须醒目，否则用户看不到登录进行到哪一步 */
+#login-msg { margin:0 0 var(--s3); padding:11px 13px; min-height:1.2em;
+  font-size:var(--fs-body); font-weight:600; white-space:pre-wrap;
+  background:var(--bg); border:1px solid var(--line);
+  border-left:3px solid var(--muted); border-radius:var(--r-ctl); }
+#login-msg:empty { display:none; }
+#login-msg.error { color:var(--danger); border-left-color:var(--danger);
+  background:color-mix(in srgb, var(--danger) 8%, var(--card)); }
+#login-msg.ok { color:var(--ok); border-left-color:var(--ok);
+  background:color-mix(in srgb, var(--ok) 8%, var(--card)); }
 
 /* ---- 底部导航 ---- */
 .tabbar { position:fixed; left:0; right:0; bottom:0; z-index:30; max-width:560px;
@@ -838,7 +843,7 @@ button.block { width:100%; }
     <div class="acct-menu" id="acct-menu" role="menu" hidden>
       <div class="acct-head" id="acct-head">账号会话：未登录</div>
       <button type="button" class="acct-item" id="acct-switch"
-              role="menuitem">切换账号</button>
+              role="menuitem">＋ 添加账号</button>
       <button type="button" class="acct-item danger" id="acct-logout"
               role="menuitem">退出登录</button>
     </div>
@@ -852,8 +857,9 @@ button.block { width:100%; }
     <h2 class="sec">状态 <span class="badge" id="mode-badge">…</span></h2>
 
     <div class="stat-grid">
-      <div class="stat-cell"><div class="k">云端照片/视频</div>
-        <div class="v" id="s-remote">—</div></div>
+      <div class="stat-cell"><div class="k">所有项目</div>
+        <div class="v" id="s-remote">—</div>
+        <div class="k breakdown" id="s-breakdown">照片 — · 视频 —</div></div>
       <div class="stat-cell"><div class="k">本地文件</div>
         <div class="v" id="s-local">—</div></div>
       <div class="stat-cell"><div class="k">已去重关联</div>
@@ -966,7 +972,6 @@ button.block { width:100%; }
       <button type="button" class="chipbtn" data-dir="/sdcard/Pictures/WeiXin">微信图片</button>
       <button type="button" class="chipbtn" data-dir="/sdcard/Download">下载</button>
     </div>
-    <div class="dirlist" id="dirlist"></div>
 
     <div class="actions">
       <button type="button" class="primary grow" id="btn-save">保存设置</button>
@@ -1164,32 +1169,9 @@ function validateDirs() {
   note.textContent = bad.length ? "路径不合法：" + bad.join("、")
     : dup.length ? "重复路径：" + dup.join("、")
     : lines.length + " 个目录，每行一个";
-  renderDirList(lines, new Set(bad.concat(dup)));
   return bad.length + dup.length === 0;
 }
 
-function renderDirList(lines, badSet) {
-  const host = $("dirlist");
-  host.textContent = "";
-  for (const p of lines) {
-    const row = document.createElement("div");
-    row.className = "dirrow" + (badSet.has(p) ? " bad" : "");
-    const path = document.createElement("span");
-    path.className = "p"; path.textContent = p;
-    const st = document.createElement("span");
-    st.className = "st"; st.textContent = badSet.has(p) ? "无效" : "待保存";
-    const del = document.createElement("button");
-    del.type = "button"; del.className = "del"; del.textContent = "×";
-    del.title = "移除";
-    del.addEventListener("click", () => {
-      $("cfg-uploads").value = $("cfg-uploads").value.split("\n")
-        .map(s => s.trim()).filter(s => s && s !== p).join("\n");
-      validateDirs();
-    });
-    row.append(path, st, del);
-    host.appendChild(row);
-  }
-}
 
 const PHASE_NAMES = {scan:"扫描中", upload:"上传中", download:"下载中", verify:"校验中"};
 
@@ -1248,7 +1230,10 @@ function renderStatus(d) {
     pill.textContent = "";
     const dot = document.createElement("span");
     dot.className = "dot";
-    pill.append(dot, document.createTextNode(masked));
+    const face = document.createElement("span");
+    face.className = "avatar";
+    face.textContent = (cfg.apple_id || "?").trim().charAt(0);
+    pill.append(dot, face, document.createTextNode(masked));
     pill.className = "pill on";
   } else {
     pill.textContent = "未登录";
@@ -1257,9 +1242,12 @@ function renderStatus(d) {
     pill.setAttribute("aria-expanded", "false");
   }
   $("acct-head").textContent = logged
-    ? "账号会话：已保存 · " + masked : "账号会话：未登录";
+    ? "账号会话：已保存 · " + (cfg.apple_id || "") : "账号会话：未登录";
 
   $("s-remote").textContent = (c.remote_present === undefined) ? "—" : c.remote_present;
+  $("s-breakdown").textContent = c.remote_present === undefined
+    ? "照片 — · 视频 —"
+    : "照片 " + (c.remote_photos ?? "—") + " · 视频 " + (c.remote_videos ?? "—");
   $("s-local").textContent = (c.local_present === undefined) ? "—" : c.local_present;
   $("s-links").textContent = (c.links === undefined) ? "—" : c.links;
   $("s-space").textContent = d.space
@@ -1326,6 +1314,11 @@ function renderStatus(d) {
     $("scope-images").checked = scope === "images";
     $("scope-days").checked = scope === "days";
     $("scope-upload").checked = scope === "upload_only";
+    // 快捷芯片要跟已配置的目录对齐，否则加载后看着没选中、点一下却取消了
+    const configured = new Set(cfg.upload_dirs || []);
+    document.querySelectorAll(".chipbtn").forEach((btn) => {
+      btn.classList.toggle("on", configured.has(btn.dataset.dir));
+    });
   }
   applyScopeLinkage();
   validateFree();
@@ -1793,7 +1786,9 @@ $("login-button").addEventListener("click", async () => {
       $("twosa-section").hidden = true;
       $("login-section").hidden = true;
       $("acct-menu").hidden = true;
-      msg(data.warning || "登录成功。", data.warning ? "" : "ok");
+      msg(data.warning || "登录成功，正在建立云端索引…", data.warning ? "" : "ok");
+      // 索引建好后计数才有值；plan 只读不传输
+      call("/api/plan", {}).catch(() => {});
     } else if (data.stage === "2fa") {
       showTwoFactor(data);
       msg(data.notice || "验证码已发送至受信任设备。", "ok");
@@ -1849,7 +1844,9 @@ $("twofa-submit").addEventListener("click", async () => {
       $("twofa-section").hidden = true;
       $("login-section").hidden = true;
       $("acct-menu").hidden = true;
-      msg(data.warning || "登录成功。", data.warning ? "" : "ok");
+      msg(data.warning || "登录成功，正在建立云端索引…", data.warning ? "" : "ok");
+      // 索引建好后计数才有值；plan 只读不传输
+      call("/api/plan", {}).catch(() => {});
     }
     refresh();
   } catch (e) { msg(e.message, "error"); }
@@ -1882,7 +1879,9 @@ $("twosa-submit").addEventListener("click", async () => {
       $("twosa-section").hidden = true;
       $("login-section").hidden = true;
       $("acct-menu").hidden = true;
-      msg(data.warning || "登录成功。", data.warning ? "" : "ok");
+      msg(data.warning || "登录成功，正在建立云端索引…", data.warning ? "" : "ok");
+      // 索引建好后计数才有值；plan 只读不传输
+      call("/api/plan", {}).catch(() => {});
     }
     refresh();
   } catch (e) { msg(e.message, "error"); }

@@ -705,6 +705,14 @@ class State:
                 "AND (synced_sha256 IS NULL OR synced_sha256 != sha256)"
             ),
             "remote_present": "SELECT COUNT(*) FROM remote_assets WHERE present = 1",
+            "remote_photos": (
+                "SELECT COUNT(*) FROM remote_assets "
+                "WHERE present = 1 AND media_type = 'image'"
+            ),
+            "remote_videos": (
+                "SELECT COUNT(*) FROM remote_assets "
+                "WHERE present = 1 AND media_type = 'video'"
+            ),
             "remote_missing": "SELECT COUNT(*) FROM remote_assets WHERE present = 0",
             "remote_resources": (
                 "SELECT COUNT(*) FROM remote_resources rr JOIN remote_assets ra "
