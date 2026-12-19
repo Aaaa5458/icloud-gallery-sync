@@ -575,6 +575,7 @@ input:disabled, select:disabled, textarea:disabled { opacity:.55; background:var
 input.bad { border-color:var(--danger); box-shadow:0 0 0 3px var(--danger-soft); }
 .field-note { font-size:12px; color:var(--muted); margin-top:5px; min-height:1em; }
 .field-note.bad { color:var(--danger); }
+.field-note.warn { color:var(--warn); }
 input[type=number] { font-variant-numeric:tabular-nums; }
 
 /* 按钮层级 */
@@ -972,16 +973,19 @@ function validateFree() {
     ? Math.floor(statusData.space.free / 1048576) : null;
   // 硬错误只有格式问题；2048 下限与超出可用空间是警告，允许保存，
   // 否则小空间设备会被卡死无法保存任何设置。
-  let err = "";
-  if (raw === "") err = "请填写保留空间";
-  else if (!Number.isInteger(v) || v < 0) err = "请输入非负整数";
-  else if (v < MIN_FREE_MB) err = "不得低于 " + MIN_FREE_MB + " MiB";
-  else if (availMb !== null && v > availMb) err = "超过当前可用 " + availMb + " MiB";
-  el.classList.toggle("bad", !!err);
-  note.classList.toggle("bad", !!err);
-  note.textContent = err || (availMb !== null
-    ? "可用 " + availMb + " MiB" : "不得低于 " + MIN_FREE_MB + " MiB");
-  return !err;
+  let hard = "", soft = "";
+  if (raw === "") hard = "请填写保留空间";
+  else if (!Number.isInteger(v) || v < 0) hard = "请输入非负整数";
+  else if (v < MIN_FREE_MB) soft = "低于建议值 " + MIN_FREE_MB + " MiB（小空间设备可保存）";
+  else if (availMb !== null && v > availMb) {
+    soft = "超过当前可用 " + availMb + " MiB，下载会被跳过";
+  }
+  el.classList.toggle("bad", !!hard);
+  note.classList.toggle("bad", !!hard);
+  note.classList.toggle("warn", !hard && !!soft);
+  note.textContent = hard || soft || (availMb !== null
+    ? "可用 " + availMb + " MiB" : "建议不低于 " + MIN_FREE_MB + " MiB");
+  return !hard;
 }
 
 // 上传目录逐行校验
@@ -1097,7 +1101,11 @@ function renderStatus(d) {
   } else if (d.last_result) { badge.textContent = "已完成"; badge.className = "badge ok"; }
   else { badge.textContent = "空闲"; badge.className = "badge"; }
 
-  const insufficient = !!(d.last_result && d.last_result.space_ok === false);
+  // 只有需要下载的方向才受下载空间限制；纯上传模式不受影响。
+  const scopeNow = (document.querySelector('input[name="scope"]:checked') || {}).value || "all";
+  const wantsDownload = scopeNow !== "upload_only";
+  const insufficient = wantsDownload
+    && !!(d.last_result && d.last_result.space_ok === false);
   $("progress").hidden = !d.busy;
   $("progress").classList.toggle("busy", !!d.busy);
   if (d.busy) renderProgress(d);
