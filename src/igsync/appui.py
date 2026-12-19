@@ -509,111 +509,330 @@ APP_PAGE = r"""<!doctype html>
 <meta name="color-scheme" content="light dark">
 <title>相镜 · iCloud 同步</title>
 <style>
-:root { --bg:#eef2f7; --card:#fff; --text:#111827; --muted:#6b7280; --line:#e5e7eb;
-        --primary:#2563eb; --danger:#b91c1c; --ok:#047857; --warn:#b45309; }
+:root { --bg:#f5f7fb; --card:#ffffff; --text:#0f172a; --muted:#64748b; --line:#e6eaf2;
+        --primary:#2563eb; --ok:#16a34a; --warn:#f59e0b; --danger:#dc2626;
+        --primary-soft:color-mix(in srgb, var(--primary) 10%, transparent);
+        --ok-soft:color-mix(in srgb, var(--ok) 12%, transparent);
+        --warn-soft:color-mix(in srgb, var(--warn) 14%, transparent);
+        --danger-soft:color-mix(in srgb, var(--danger) 10%, transparent);
+        --r:18px; --s1:8px; --s2:12px; --s3:16px; --s4:24px;
+        --shadow:0 1px 2px rgba(15,23,42,.04), 0 4px 16px rgba(15,23,42,.05); }
 @media (prefers-color-scheme: dark) {
-  :root { --bg:#0f172a; --card:#111827; --text:#f9fafb; --muted:#9ca3af; --line:#374151;
-          --primary:#60a5fa; --danger:#f87171; --ok:#34d399; --warn:#fbbf24; }
+  :root { --bg:#0b1220; --card:#141c2e; --text:#e8edf7; --muted:#94a3b8; --line:#263149;
+          --primary:#60a5fa; --ok:#4ade80; --warn:#fbbf24; --danger:#f87171;
+          --primary-soft:color-mix(in srgb, var(--primary) 16%, transparent);
+          --ok-soft:color-mix(in srgb, var(--ok) 16%, transparent);
+          --warn-soft:color-mix(in srgb, var(--warn) 16%, transparent);
+          --danger-soft:color-mix(in srgb, var(--danger) 16%, transparent);
+          --shadow:0 1px 2px rgba(0,0,0,.3), 0 6px 20px rgba(0,0,0,.25); }
 }
 * { box-sizing:border-box; }
-body { margin:0; padding:18px 12px 44px; background:var(--bg); color:var(--text);
-       font:15px/1.5 system-ui,-apple-system,"PingFang SC","Noto Sans SC",sans-serif; }
-main { max-width:520px; margin:0 auto; }
-h1 { font-size:22px; margin:2px 0 2px; }
-h1 small { font-weight:500; color:var(--muted); font-size:12px; margin-left:6px; }
-h2 { font-size:15px; margin:0 0 10px; }
+body { margin:0; padding:0 12px 48px; color:var(--text);
+       background:linear-gradient(180deg, var(--bg) 0%, color-mix(in srgb, var(--primary) 4%, var(--bg)) 220px);
+       font:15px/1.55 system-ui,-apple-system,"PingFang SC","Noto Sans SC",sans-serif;
+       -webkit-text-size-adjust:100%; }
+main { max-width:540px; margin:0 auto; }
+
+/* 顶部品牌栏 */
+header { position:sticky; top:0; z-index:5; display:flex; align-items:center; gap:10px;
+         padding:16px 2px 12px; background:color-mix(in srgb, var(--bg) 88%, transparent);
+         backdrop-filter:blur(8px); }
+header h1 { margin:0; font-size:20px; font-weight:700; letter-spacing:.2px; }
+header .sub { color:var(--muted); font-size:11px; margin-top:2px; }
+header .pill { margin-left:auto; padding:4px 11px; border-radius:99px; font-size:12px;
+               font-weight:600; white-space:nowrap; background:var(--line); color:var(--muted); }
+header .pill.on { background:var(--ok-soft); color:var(--ok); }
+#headline { margin:0 0 4px; color:var(--muted); font-size:13px; }
+
+h2 { font-size:14px; font-weight:700; margin:0 0 var(--s2); letter-spacing:.2px;
+     display:flex; align-items:center; gap:8px; }
+section { background:var(--card); border:1px solid var(--line); border-radius:var(--r);
+          padding:var(--s3); margin-top:var(--s2); box-shadow:var(--shadow); }
 p { margin:6px 0; }
 .muted { color:var(--muted); font-size:13px; }
-section { background:var(--card); border:1px solid var(--line); border-radius:13px;
-          padding:14px; margin-top:12px; }
-label { display:block; margin:10px 0 0; font-size:13px; color:var(--muted); }
-input, select, textarea { width:100%; margin-top:4px; padding:10px 11px; font:inherit;
+.hint { color:var(--muted); font-size:12px; line-height:1.6; }
+
+/* 表单 */
+label { display:block; margin:var(--s2) 0 0; font-size:13px; color:var(--muted); }
+input, select, textarea { width:100%; margin-top:5px; padding:11px 12px; font:inherit;
        color:var(--text); background:var(--card); border:1px solid var(--line);
-       border-radius:9px; }
-textarea { min-height:76px; resize:vertical; }
+       border-radius:12px; transition:border-color .15s, box-shadow .15s; }
+textarea { min-height:82px; resize:vertical; font-family:ui-monospace,Menlo,Consolas,monospace;
+           font-size:13px; line-height:1.6; }
 input:focus, select:focus, textarea:focus {
-  outline:2px solid color-mix(in srgb, var(--primary) 45%, transparent);
-  border-color:var(--primary); }
-button { display:inline-flex; align-items:center; justify-content:center; min-height:42px;
-         margin:10px 8px 0 0; padding:0 15px; font:inherit; font-weight:600; cursor:pointer;
-         color:#fff; background:var(--primary); border:0; border-radius:9px; }
-button.secondary { color:var(--text); background:transparent; border:1px solid var(--line); }
-button.danger { background:var(--danger); }
-button:disabled { opacity:.5; cursor:default; }
+  outline:none; border-color:var(--primary);
+  box-shadow:0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent); }
+input:disabled, select:disabled, textarea:disabled { opacity:.55; background:var(--bg); }
+input.bad { border-color:var(--danger); box-shadow:0 0 0 3px var(--danger-soft); }
+.field-note { font-size:12px; color:var(--muted); margin-top:5px; min-height:1em; }
+.field-note.bad { color:var(--danger); }
+input[type=number] { font-variant-numeric:tabular-nums; }
+
+/* 按钮层级 */
+.actions { display:flex; flex-wrap:wrap; gap:var(--s1); margin-top:var(--s3); }
+button { display:inline-flex; align-items:center; justify-content:center; min-height:44px;
+         padding:0 18px; font:inherit; font-weight:600; cursor:pointer; border-radius:12px;
+         color:#fff; background:var(--primary); border:1px solid transparent;
+         transition:filter .15s, opacity .15s; }
+button:hover { filter:brightness(1.06); }
+button.secondary { color:var(--text); background:transparent; border-color:var(--line); }
+button.ghost { color:var(--primary); background:var(--primary-soft); border-color:transparent; }
+button.danger { color:var(--danger); background:transparent;
+                border:1px solid color-mix(in srgb, var(--danger) 45%, transparent); }
+button:disabled { opacity:.45; cursor:not-allowed; filter:none; }
+button.block { width:100%; }
+button.busy { background:var(--muted); }
+
 .row { display:flex; gap:10px; }
-.row > * { flex:1; }
-.grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
-.chip { display:flex; justify-content:space-between; gap:10px; padding:7px 2px;
-        border-bottom:1px dashed var(--line); font-size:13px; }
-.chip:last-child { border-bottom:0; }
-.chip b { font-weight:600; }
-.badge { display:inline-block; padding:2px 9px; border-radius:99px; font-size:12px;
-         font-weight:600; background:var(--line); color:var(--text); }
-.badge.run { background:color-mix(in srgb, var(--primary) 18%, transparent); color:var(--primary); }
-.badge.err { background:color-mix(in srgb, var(--danger) 15%, transparent); color:var(--danger); }
-.badge.ok { background:color-mix(in srgb, var(--ok) 15%, transparent); color:var(--ok); }
-#message { min-height:1.3em; margin:10px 0 0; font-size:13px; white-space:pre-wrap; }
+.row > * { flex:1; min-width:0; }
+
+/* 状态总览 */
+.grid { display:grid; grid-template-columns:1fr 1fr; gap:var(--s1); }
+.chip { display:flex; flex-direction:column; gap:2px; padding:10px 12px; min-width:0;
+        background:var(--bg); border:1px solid var(--line); border-radius:12px; }
+.chip span { font-size:11px; color:var(--muted); white-space:nowrap; }
+.chip b { font-size:15px; font-weight:700; font-variant-numeric:tabular-nums;
+          white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.chip b.num { font-family:ui-monospace,Menlo,Consolas,monospace; letter-spacing:-.2px; }
+.chip b.small { font-size:13px; font-weight:600; }
+
+/* 徽章 */
+.badge { display:inline-block; padding:3px 10px; border-radius:99px; font-size:12px;
+         font-weight:600; background:var(--line); color:var(--muted); white-space:nowrap; }
+.badge.run { background:var(--primary-soft); color:var(--primary); }
+.badge.err { background:var(--danger-soft); color:var(--danger); }
+.badge.ok { background:var(--ok-soft); color:var(--ok); }
+.badge.wait { background:var(--warn-soft); color:var(--warn); }
+
+/* 进度条 */
+#progress { margin-top:var(--s2); }
+#progress[hidden] { display:none; }
+#progress .track { height:6px; border-radius:99px; background:var(--line); overflow:hidden; }
+#progress .bar { height:100%; width:0%; border-radius:99px; background:var(--primary);
+                 transition:width .4s ease; }
+#progress.busy .bar { width:38%; animation:slide 1.6s ease-in-out infinite; }
+@keyframes slide { 0% { margin-left:-38%; } 100% { margin-left:100%; } }
+#progress .meta { display:flex; justify-content:space-between; gap:8px; margin-top:6px;
+                  font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+
+/* 单选项 + 联动说明 */
+.radio-item { display:block; padding:10px 2px; border-bottom:1px dashed var(--line); }
+.radio-item:last-of-type { border-bottom:0; }
+.radio-top { display:flex; align-items:center; gap:9px; }
+.radio-top input { width:auto; margin:0; accent-color:var(--primary); }
+.radio-top label { margin:0; font-size:14px; font-weight:600; color:var(--text); cursor:pointer; }
+.radio-desc { margin:3px 0 0 26px; font-size:12px; color:var(--muted); line-height:1.5; }
+
+/* 开关 */
+.switch { display:flex; align-items:center; justify-content:space-between; gap:10px;
+          margin-top:var(--s2); padding:11px 12px; background:var(--bg);
+          border:1px solid var(--line); border-radius:12px; }
+.switch .txt { font-size:14px; font-weight:600; }
+.switch .sub { font-size:12px; color:var(--muted); font-weight:400; margin-top:2px; }
+.switch input { position:absolute; opacity:0; width:0; height:0; }
+.switch .track { position:relative; flex:0 0 auto; width:44px; height:26px; border-radius:99px;
+                 background:var(--line); transition:background .18s; cursor:pointer; }
+.switch .track::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px;
+                        border-radius:50%; background:#fff; transition:transform .18s;
+                        box-shadow:0 1px 3px rgba(0,0,0,.3); }
+.switch input:checked + .track { background:var(--primary); }
+.switch input:checked + .track::after { transform:translateX(18px); }
+.switch input:focus-visible + .track { outline:3px solid var(--primary-soft); }
+
+/* 快捷路径芯片 */
+.chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.chipbtn { padding:6px 11px; font-size:12px; font-weight:600; border-radius:99px;
+           color:var(--primary); background:var(--primary-soft); border:1px solid transparent;
+           cursor:pointer; min-height:32px; }
+.chipbtn:hover { filter:brightness(1.05); }
+.chipbtn.on { background:var(--primary); color:#fff; }
+
+/* 目录校验状态 */
+.dirlist { display:flex; flex-direction:column; gap:6px; margin-top:8px; }
+.dirrow { display:flex; align-items:center; gap:8px; padding:8px 10px; font-size:12px;
+          background:var(--bg); border:1px solid var(--line); border-radius:10px; }
+.dirrow .p { flex:1; min-width:0; font-family:ui-monospace,Menlo,Consolas,monospace;
+             overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dirrow .st { flex:0 0 auto; font-weight:600; color:var(--ok); }
+.dirrow.bad .st { color:var(--danger); }
+.dirrow .del { flex:0 0 auto; border:0; background:transparent; color:var(--danger);
+               font-size:15px; padding:0 4px; min-height:auto; }
+
+#message { min-height:1.3em; margin:var(--s2) 0 0; font-size:13px; white-space:pre-wrap; }
 #message.error { color:var(--danger); }
 #message.ok { color:var(--ok); }
-#log-box { margin:0; padding:10px; max-height:280px; overflow:auto; background:var(--bg);
-           border:1px solid var(--line); border-radius:9px;
-           font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+
+/* 日志 */
+#log-box { margin:0; padding:12px; max-height:300px; overflow:auto; background:#0b1220;
+           border:1px solid var(--line); border-radius:12px; color:#cbd5e1;
+           font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
            white-space:pre-wrap; word-break:break-all; }
-#result-box { margin:0; padding:10px; background:var(--bg); border:1px solid var(--line);
-              border-radius:9px; font:13px/1.6 ui-monospace,Menlo,Consolas,monospace;
-              white-space:pre-wrap; }
+#log-box .INFO { color:#94a3b8; }
+#log-box .WARN { color:#fbbf24; }
+#log-box .ERROR { color:#f87171; font-weight:600; }
+#log-box .DEBUG { color:#64748b; }
+.logbar { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
+.logbar button { min-height:36px; padding:0 13px; font-size:13px; }
+
+#result-box { margin:0; padding:12px; background:var(--bg); border:1px solid var(--line);
+              border-radius:12px; font:13px/1.7 ui-monospace,Menlo,Consolas,monospace;
+              white-space:pre-wrap; word-break:break-word; }
+#result-box.empty { font-family:inherit; color:var(--muted); text-align:center; padding:26px 12px; }
+#result-box .k { color:var(--muted); }
+
+/* 登录卡片折叠 */
+#login-section summary { cursor:pointer; font-size:14px; font-weight:700; list-style:none;
+                         display:flex; align-items:center; gap:8px; }
+#login-section summary::-webkit-details-marker { display:none; }
+#login-section summary::before { content:"▸"; color:var(--muted); transition:transform .15s; }
+#login-section[open] summary::before { transform:rotate(90deg); }
+.sec-title { display:flex; align-items:center; gap:8px; margin-bottom:var(--s2); }
+
 [hidden] { display:none !important; }
 code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
-.radio-item { display:flex; align-items:center; gap:7px; padding:7px 2px;
-              border-bottom:1px dashed var(--line); font-size:14px; }
-.radio-item input { width:auto; margin:0; }
-.radio-item span { color:var(--muted); font-size:12px; margin-left:auto; }
+.divider { height:1px; background:var(--line); margin:var(--s3) 0 var(--s1); border:0; }
+@media (max-width:400px) { .grid { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
 <main>
-  <h1>相镜 <small>iCloud Gallery Sync</small></h1>
-  <p class="muted" id="headline">正在读取状态…</p>
+  <header>
+    <div>
+      <h1>相镜</h1>
+      <div class="sub">iCloud Gallery Sync</div>
+    </div>
+    <span class="pill" id="acct-pill">未登录</span>
+  </header>
+  <p id="headline">正在读取状态…</p>
+
+  <details id="login-section" hidden open>
+    <summary>登录 Apple 账号</summary>
+    <div style="margin-top:12px">
+      <label>Apple ID
+        <input id="email" type="email" autocomplete="username" inputmode="email"
+               placeholder="you@example.com"></label>
+      <label>密码
+        <input id="password" type="password" autocomplete="current-password"></label>
+      <label>账号区域
+        <select id="region">
+          <option value="auto">自动（默认）</option>
+          <option value="cn">中国大陆（iCloud.com.cn）</option>
+          <option value="global">其他地区</option>
+        </select>
+        <span class="field-note" id="region-note">国区账号请显式选「中国大陆」，否则会话无法复用</span>
+      </label>
+      <div class="actions">
+        <button id="login-button">登录 Apple 账号</button>
+      </div>
+      <p class="hint" style="margin-top:12px">密码只发送到本机 127.0.0.1 的这个页面，仅用于本次
+        Apple 登录，不会写入配置文件、状态库或日志。登录成功后只保存会话 Cookie。</p>
+
+      <div id="twofa-section" hidden>
+        <hr class="divider">
+        <div class="sec-title"><h2 style="margin:0">输入验证码</h2>
+          <span class="badge wait">等待验证码</span></div>
+        <p id="twofa-notice" class="muted"></p>
+        <label>6 位验证码
+          <input id="twofa-code" inputmode="numeric" autocomplete="one-time-code"
+                 maxlength="10" placeholder="123456"></label>
+        <div class="actions">
+          <button id="twofa-submit">验证并登录</button>
+          <button class="secondary" id="twofa-resend">重新发送</button>
+          <button class="secondary" id="twofa-cancel">取消</button>
+        </div>
+      </div>
+
+      <div id="twosa-section" hidden>
+        <hr class="divider">
+        <div class="sec-title"><h2 style="margin:0">两步验证</h2>
+          <span class="badge wait">等待验证码</span></div>
+        <p class="muted">选择接收验证码的受信任设备。</p>
+        <label>受信任设备
+          <select id="twosa-device"></select></label>
+        <div class="actions">
+          <button id="twosa-send">发送验证码</button>
+        </div>
+        <div id="twosa-form" hidden>
+          <label>验证码 <input id="twosa-code" inputmode="numeric" placeholder="123456"></label>
+          <div class="actions">
+            <button id="twosa-submit">验证并登录</button>
+            <button class="secondary" id="twosa-cancel">取消</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </details>
 
   <section>
-    <h2>状态 <span class="badge" id="mode-badge">…</span></h2>
+    <h2>同步状态 <span class="badge" id="mode-badge">…</span></h2>
     <div class="grid">
-      <div class="chip"><span>登录会话</span><b id="s-session">…</b></div>
-      <div class="chip"><span>Apple ID</span><b id="s-email">…</b></div>
-      <div class="chip"><span>云端资产</span><b id="s-remote">…</b></div>
-      <div class="chip"><span>本地文件</span><b id="s-local">…</b></div>
-      <div class="chip"><span>已关联（去重）</span><b id="s-links">…</b></div>
-      <div class="chip"><span>剩余空间</span><b id="s-space">…</b></div>
-      <div class="chip"><span>上次同步</span><b id="s-lastsync">…</b></div>
-      <div class="chip"><span>运行任务</span><b id="s-mode">…</b></div>
+      <div class="chip"><span>云端照片/视频</span><b class="num" id="s-remote">—</b></div>
+      <div class="chip"><span>本地文件</span><b class="num" id="s-local">—</b></div>
+      <div class="chip"><span>已去重关联</span><b class="num" id="s-links">—</b></div>
+      <div class="chip"><span>剩余空间</span><b class="num" id="s-space">—</b></div>
+      <div class="chip"><span>账号会话</span><b class="small" id="s-session">…</b></div>
+      <div class="chip"><span>绑定账号</span><b class="small" id="s-email">…</b></div>
+      <div class="chip"><span>上次同步</span><b class="small" id="s-lastsync">…</b></div>
+      <div class="chip"><span>当前任务</span><b class="small" id="s-mode">…</b></div>
+    </div>
+    <div id="progress" hidden>
+      <div class="track"><div class="bar" id="progress-bar"></div></div>
+      <div class="meta"><span id="progress-text">准备中…</span><span id="progress-sub"></span></div>
     </div>
   </section>
 
   <section>
     <h2>同步范围</h2>
-    <div class="radio-item"><input type="radio" name="scope" id="scope-all" value="all">
-      <label for="scope-all" style="margin:0;color:var(--text)">全部照片和视频</label>
-      <span>注意空间</span></div>
-    <div class="radio-item"><input type="radio" name="scope" id="scope-images" value="images">
-      <label for="scope-images" style="margin:0;color:var(--text)">只下载图片</label>
-      <span>跳过视频</span></div>
-    <div class="radio-item"><input type="radio" name="scope" id="scope-days" value="days">
-      <label for="scope-days" style="margin:0;color:var(--text)">只下载最近…</label>
-      <span id="days-hint"></span></div>
-    <div class="radio-item"><input type="radio" name="scope" id="scope-upload" value="upload_only">
-      <label for="scope-upload" style="margin:0;color:var(--text)">只上传本机照片</label>
-      <span>不下载</span></div>
-    <div class="row">
-      <div><label>最近天数
-        <input id="cfg-days" type="number" min="1" step="1" inputmode="numeric"
-               placeholder="30"></label></div>
-      <div><label>保留空间 (MiB)
-        <input id="cfg-free" type="number" min="0" step="64" inputmode="numeric"
-               placeholder="512"></label></div>
+    <div class="radio-item">
+      <div class="radio-top">
+        <input type="radio" name="scope" id="scope-all" value="all">
+        <label for="scope-all">全部照片和视频</label>
+      </div>
+      <p class="radio-desc">双向同步，请确认剩余空间充足</p>
     </div>
-    <div class="radio-item" style="border-bottom:0">
-      <input type="checkbox" id="cfg-auto">
-      <label for="cfg-auto" style="margin:0;color:var(--text)">打开应用后自动同步</label>
+    <div class="radio-item">
+      <div class="radio-top">
+        <input type="radio" name="scope" id="scope-images" value="images">
+        <label for="scope-images">只下载图片</label>
+      </div>
+      <p class="radio-desc">跳过视频文件，节省空间</p>
+    </div>
+    <div class="radio-item">
+      <div class="radio-top">
+        <input type="radio" name="scope" id="scope-days" value="days">
+        <label for="scope-days">只下载最近 N 天</label>
+      </div>
+      <p class="radio-desc">适合首次快速同步</p>
+    </div>
+    <div class="radio-item">
+      <div class="radio-top">
+        <input type="radio" name="scope" id="scope-upload" value="upload_only">
+        <label for="scope-upload">只上传本机照片</label>
+      </div>
+      <p class="radio-desc">仅备份手机相册，不拉取云端</p>
+    </div>
+
+    <div class="row" style="margin-top:12px">
+      <div>
+        <label>最近天数
+          <input id="cfg-days" type="number" min="1" step="1" inputmode="numeric" placeholder="30"></label>
+        <div class="field-note" id="days-note">仅「最近 N 天」模式生效</div>
+      </div>
+      <div>
+        <label>保留空间 (MiB)
+          <input id="cfg-free" type="number" min="0" step="64" inputmode="numeric" placeholder="2048"></label>
+        <div class="field-note" id="free-note">不低于 2048</div>
+      </div>
+    </div>
+
+    <p id="scope-warn" class="field-note bad" hidden></p>
+
+    <div class="switch">
+      <div>
+        <div class="txt">打开应用后自动同步</div>
+        <div class="sub">启动前台服务后按此开关执行</div>
+      </div>
+      <input type="checkbox" id="cfg-auto"><label class="track" for="cfg-auto"></label>
     </div>
   </section>
 
@@ -621,68 +840,50 @@ code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
     <h2>目录</h2>
     <label>iCloud 下载目录
       <input id="cfg-mirror" placeholder="/sdcard/Pictures/iCloud"></label>
-    <label>要上传的本地目录（每行一个）
+    <div class="field-note" id="mirror-note">下载的云端文件存放位置</div>
+
+    <label style="margin-top:16px">要上传的本地目录
       <textarea id="cfg-uploads" placeholder="/sdcard/DCIM/Camera"></textarea></label>
+    <div class="field-note" id="uploads-note">每行一个路径</div>
+    <div class="chips">
+      <button type="button" class="chipbtn" data-dir="/sdcard/DCIM/Camera">相机</button>
+      <button type="button" class="chipbtn" data-dir="/sdcard/DCIM/Screenshots">截屏</button>
+      <button type="button" class="chipbtn" data-dir="/sdcard/Pictures/Screenshots">图片截屏</button>
+      <button type="button" class="chipbtn" data-dir="/sdcard/DCIM/WeChat">微信</button>
+      <button type="button" class="chipbtn" data-dir="/sdcard/Pictures/WeiXin">微信图片</button>
+      <button type="button" class="chipbtn" data-dir="/sdcard/Download">下载</button>
+    </div>
+    <div class="dirlist" id="dirlist"></div>
   </section>
 
   <section>
     <h2>操作</h2>
-    <button id="btn-save">保存设置</button>
-    <button class="secondary" id="btn-plan">预览（不传输）</button>
-    <button class="secondary" id="btn-sync">同步一次</button>
-    <button id="btn-auto">开始自动同步</button>
-    <button class="secondary" id="btn-login">登录 / 换账号</button>
-    <button class="secondary danger" id="btn-logout">退出登录</button>
+    <p class="muted" id="gate-hint" hidden>请先登录 Apple 账号</p>
+    <div class="actions">
+      <button id="btn-sync">同步一次</button>
+      <button class="secondary" id="btn-plan">预览（不传输）</button>
+      <button class="ghost" id="btn-auto">开始自动同步</button>
+      <button class="secondary" id="btn-save">保存设置</button>
+    </div>
+    <div class="actions">
+      <button class="secondary" id="btn-login">登录 / 换账号</button>
+      <button class="danger" id="btn-logout">退出登录</button>
+    </div>
     <p id="message" role="status"></p>
-  </section>
-
-  <section id="login-section" hidden>
-    <h2>登录 Apple 账号</h2>
-    <label>Apple ID
-      <input id="email" type="email" autocomplete="username" inputmode="email"></label>
-    <label>密码
-      <input id="password" type="password" autocomplete="current-password"></label>
-    <label>账号区域
-      <select id="region">
-        <option value="auto">自动（默认）</option>
-        <option value="cn">中国大陆（iCloud.com.cn）</option>
-        <option value="global">其他地区</option>
-      </select></label>
-    <button class="block" id="login-button">登录</button>
-    <p class="hint muted">密码只发送到本机 127.0.0.1 的这个页面，仅用于本次 Apple 登录，
-      不会写入配置文件、状态库或日志。登录成功后只保存会话 Cookie。</p>
-    <div id="twofa-section" hidden>
-      <h2>输入验证码</h2>
-      <p id="twofa-notice" class="muted"></p>
-      <label>6 位验证码
-        <input id="twofa-code" inputmode="numeric" autocomplete="one-time-code"
-               maxlength="10"></label>
-      <button id="twofa-submit">验证并登录</button>
-      <button class="secondary" id="twofa-resend">重新发送</button>
-      <button class="secondary" id="twofa-cancel">取消</button>
-    </div>
-    <div id="twosa-section" hidden>
-      <h2>两步验证</h2>
-      <p class="muted">选择接收验证码的受信任设备。</p>
-      <select id="twosa-device"></select>
-      <button id="twosa-send">发送验证码</button>
-      <div id="twosa-form" hidden>
-        <label>验证码 <input id="twosa-code" inputmode="numeric"></label>
-        <button id="twosa-submit">验证并登录</button>
-        <button class="secondary" id="twosa-cancel">取消</button>
-      </div>
-    </div>
   </section>
 
   <section>
     <h2>上次结果</h2>
-    <pre id="result-box">（还没有运行过）</pre>
+    <pre id="result-box" class="empty">尚无同步记录<br>登录后点击「同步一次」开始</pre>
   </section>
 
   <section>
     <h2>日志</h2>
     <pre id="log-box">…</pre>
-    <button class="secondary" id="btn-clearlog" style="margin-top:6px">清屏（仅显示）</button>
+    <div class="logbar">
+      <button class="secondary" id="btn-clearlog">清空显示（不影响日志文件）</button>
+      <button class="secondary" id="btn-copylog">复制脱敏日志</button>
+    </div>
   </section>
 </main>
 <script>
@@ -715,31 +916,141 @@ async function call(path, body, method) {
 let logCursor = 0;
 let statusData = null;
 
+const MIN_FREE_MB = 2048;
+
+function maskEmail(v) {
+  if (!v) return "未绑定账号";
+  const at = v.indexOf("@");
+  if (at < 1) return v;
+  return v[0] + "***" + v.slice(at);
+}
+
+// 单选范围 → 输入框联动
+function applyScopeLinkage() {
+  const el = document.querySelector('input[name="scope"]:checked');
+  const scope = el ? el.value : "all";
+  $("cfg-days").disabled = scope !== "days";
+  $("days-note").textContent = scope === "days"
+    ? "按此天数筛选云端" : "仅「最近 N 天」模式生效";
+  $("cfg-mirror").disabled = scope === "upload_only";
+  $("mirror-note").textContent = scope === "upload_only"
+    ? "只上传模式不下载，此目录暂不使用" : "下载的云端文件存放位置";
+  return scope;
+}
+
+// 保留空间校验：非负整数、≥2048 MiB、≤ 当前可用
+function validateFree() {
+  const el = $("cfg-free"), note = $("free-note");
+  const raw = el.value.trim();
+  const v = Number(raw);
+  const availMb = (statusData && statusData.space)
+    ? Math.floor(statusData.space.free / 1048576) : null;
+  let err = "";
+  if (raw === "") err = "请填写保留空间";
+  else if (!Number.isInteger(v) || v < 0) err = "请输入非负整数";
+  else if (v < MIN_FREE_MB) err = "不得低于 " + MIN_FREE_MB + " MiB";
+  else if (availMb !== null && v > availMb) err = "超过当前可用 " + availMb + " MiB";
+  el.classList.toggle("bad", !!err);
+  note.classList.toggle("bad", !!err);
+  note.textContent = err || (availMb !== null
+    ? "可用 " + availMb + " MiB" : "不得低于 " + MIN_FREE_MB + " MiB");
+  return !err;
+}
+
+// 上传目录逐行校验
+function validateDirs() {
+  const box = $("cfg-uploads"), note = $("uploads-note");
+  const lines = box.value.split("\n").map(s => s.trim()).filter(Boolean);
+  const seen = new Set(), bad = [], dup = [];
+  for (const p of lines) {
+    if (seen.has(p)) { dup.push(p); continue; }
+    seen.add(p);
+    if (!p.startsWith("/")) bad.push(p + "（需绝对路径）");
+  }
+  note.classList.toggle("bad", bad.length + dup.length > 0);
+  note.textContent = bad.length ? "路径不合法：" + bad.join("、")
+    : dup.length ? "重复路径：" + dup.join("、")
+    : lines.length + " 个目录，每行一个";
+  renderDirList(lines, new Set(bad.concat(dup)));
+  return bad.length + dup.length === 0;
+}
+
+function renderDirList(lines, badSet) {
+  const host = $("dirlist");
+  host.textContent = "";
+  for (const p of lines) {
+    const row = document.createElement("div");
+    row.className = "dirrow" + (badSet.has(p) ? " bad" : "");
+    const path = document.createElement("span");
+    path.className = "p"; path.textContent = p;
+    const st = document.createElement("span");
+    st.className = "st"; st.textContent = badSet.has(p) ? "无效" : "待保存";
+    const del = document.createElement("button");
+    del.type = "button"; del.className = "del"; del.textContent = "×";
+    del.title = "移除";
+    del.addEventListener("click", () => {
+      $("cfg-uploads").value = $("cfg-uploads").value.split("\n")
+        .map(s => s.trim()).filter(s => s && s !== p).join("\n");
+      validateDirs();
+    });
+    row.append(path, st, del);
+    host.appendChild(row);
+  }
+}
+
 function renderStatus(d) {
   statusData = d;
   const c = d.counts || {}, cfg = d.config || {};
-  $("s-session").textContent = d.session_exists ? "已保存" : "未登录";
-  $("s-email").textContent = cfg.apple_id || "未设置";
+  const logged = !!d.session_exists;
+
+  $("acct-pill").textContent = logged ? "已登录" : "未登录";
+  $("acct-pill").className = "pill" + (logged ? " on" : "");
+  $("s-session").textContent = logged ? "已保存" : "未登录";
+  $("s-email").textContent = maskEmail(cfg.apple_id);
+
   $("s-remote").textContent = (c.remote_present === undefined) ? "—" : c.remote_present;
   $("s-local").textContent = (c.local_present === undefined) ? "—" : c.local_present;
   $("s-links").textContent = (c.links === undefined) ? "—" : c.links;
-  $("s-space").textContent = d.space ? (fmtBytes(d.space.free) + " / " + fmtBytes(d.space.total)) : "—";
-  $("s-lastsync").textContent = d.last_sync_at ? d.last_sync_at.slice(0, 16).replace("T", " ") : "从未";
-  const modeNames = {idle:"空闲", plan:"预览中", sync:"同步中", auto:"自动同步运行中"};
+  $("s-space").textContent = d.space
+    ? (fmtBytes(d.space.free) + " / " + fmtBytes(d.space.total)) : "—";
+  $("s-lastsync").textContent = d.last_sync_at
+    ? d.last_sync_at.slice(0, 16).replace("T", " ") : "从未";
+
+  const modeNames = {idle:"空闲", plan:"扫描中", sync:"同步中", auto:"自动同步运行中"};
   $("s-mode").textContent = modeNames[d.mode] || d.mode;
+
   const badge = $("mode-badge");
-  if (d.last_error) { badge.textContent = "上次出错"; badge.className = "badge err"; }
-  else if (d.busy) { badge.textContent = "运行中"; badge.className = "badge run"; }
-  else if (d.last_result) { badge.textContent = "完成"; badge.className = "badge ok"; }
+  if (d.last_error) { badge.textContent = "出错"; badge.className = "badge err"; }
+  else if (d.stage === "2fa" || d.stage === "2sa") {
+    badge.textContent = "等待验证码"; badge.className = "badge wait";
+  } else if (d.busy) {
+    badge.textContent = modeNames[d.mode] || "运行中"; badge.className = "badge run";
+  } else if (d.last_result) { badge.textContent = "已完成"; badge.className = "badge ok"; }
   else { badge.textContent = "空闲"; badge.className = "badge"; }
-  if (!d.session_exists) $("headline").textContent = "先登录 Apple 账号，再设置同步范围。";
+
+  const insufficient = !!(d.last_result && d.last_result.space_ok === false);
+  $("progress").hidden = !d.busy;
+  $("progress").classList.toggle("busy", !!d.busy);
+  if (d.busy) {
+    $("progress-text").textContent = modeNames[d.mode] || "运行中";
+    $("progress-sub").textContent = d.started_at
+      ? "开始 " + d.started_at.slice(11, 19) : "";
+  }
+
+  $("gate-hint").hidden = logged || insufficient;
+  if (!logged) $("gate-hint").textContent = "请先登录 Apple 账号";
+  else if (insufficient) $("gate-hint").textContent = "剩余空间不足，请先释放空间或改用「只下载最近 N 天」";
+  $("btn-plan").disabled = d.busy || !logged;
+  $("btn-sync").textContent = d.busy ? "同步中…" : "同步一次";
+  $("btn-sync").classList.toggle("busy", !!d.busy);
+  $("btn-sync").disabled = d.busy || !logged || insufficient;
+  $("btn-auto").textContent = d.mode === "auto" ? "停止自动同步" : "开始自动同步";
+  $("btn-auto").disabled = (d.busy && d.mode !== "auto") || !logged || insufficient;
+  $("btn-logout").disabled = !logged;
+
+  if (!logged) $("headline").textContent = "先登录 Apple 账号，再设置同步范围。";
   else if (d.busy) $("headline").textContent = "正在运行：" + (modeNames[d.mode] || d.mode) + "…";
   else $("headline").textContent = "已登录。可以预览、同步一次，或开始自动同步。";
-
-  $("btn-auto").textContent = d.mode === "auto" ? "停止自动同步" : "开始自动同步";
-  $("btn-plan").disabled = d.busy;
-  $("btn-sync").disabled = d.busy;
-  $("btn-auto").disabled = d.busy && d.mode !== "auto";
 
   if (!document.activeElement || !document.activeElement.matches("input,textarea,select")) {
     $("cfg-mirror").value = cfg.mirror_dir || "";
@@ -757,38 +1068,73 @@ function renderStatus(d) {
     $("scope-images").checked = scope === "images";
     $("scope-days").checked = scope === "days";
     $("scope-upload").checked = scope === "upload_only";
-    if (since) $("days-hint").textContent = "当前：" + since + " 天";
   }
+  applyScopeLinkage();
+  validateFree();
+  validateDirs();
   renderResult(d);
+}
+
+function setResult(html) {
+  const box = $("result-box");
+  box.innerHTML = html;
+  box.classList.toggle("empty", !html);
 }
 
 function renderResult(d) {
   const r = d.last_result;
   if (d.last_error) {
-    $("result-box").textContent = "上次出错：\n" + d.last_error;
+    setResult('<span class="k">上次出错：</span>\n' +
+      String(d.last_error).replace(/[<>&]/g, ch =>
+        ({"<":"&lt;",">":"&gt;","&":"&amp;"}[ch])));
     return;
   }
-  if (!r) { $("result-box").textContent = "（还没有运行过）"; return; }
+  if (!r) {
+    setResult("尚无同步记录<br>登录后点击「同步一次」开始");
+    return;
+  }
+  const row = (k, v) => '<span class="k">' + k + '</span> ' + v;
   const lines = [];
   if (r.stopped) {
-    lines.push("自动同步已停止。");
+    lines.push(row("状态", "自动同步已停止"));
   } else if ("remote_downloads" in r) {
-    lines.push("预览结果（未传输任何文件）：");
-    lines.push("  下载 " + r.remote_downloads + " 个，约 " + fmtBytes(r.remote_download_bytes));
-    lines.push("  上传 " + r.local_uploads + " 个，约 " + fmtBytes(r.local_upload_bytes));
-    lines.push("  本地已有 " + r.already_local + "，云端已有 " + r.already_remote);
-    if (r.filtered_out) lines.push("  被范围筛选跳过 " + r.filtered_out + " 个");
+    lines.push('<span class="k">预览结果（未传输任何文件）</span>');
+    lines.push(row("待下载", r.remote_downloads + " 个 · 约 " + fmtBytes(r.remote_download_bytes)));
+    lines.push(row("待上传", r.local_uploads + " 个 · 约 " + fmtBytes(r.local_upload_bytes)));
+    lines.push(row("本地已有", r.already_local) + " · 云端已有 " + r.already_remote);
+    if (r.filtered_out) lines.push(row("范围筛选跳过", r.filtered_out));
     if (r.available_bytes !== null && r.available_bytes !== undefined) {
-      lines.push("  目录剩余 " + fmtBytes(r.available_bytes) + (r.space_ok ? "" : "（空间不足！）"));
+      lines.push(row("目录剩余", fmtBytes(r.available_bytes) +
+        (r.space_ok ? "" : "（空间不足）")));
     }
+    if (!r.space_ok) lines.push('<span class="k">空间不足，已跳过下载</span>');
   } else {
-    lines.push("同步结果：");
-    lines.push("  下载 " + r.downloaded + "，上传 " + r.uploaded + "，去重 " + r.matched);
-    lines.push("  云端变化 " + r.remote_changed + "，删除 " + r.remote_deleted);
-    lines.push("  本地新文件 " + r.new_local + "，变化 " + r.changed_local);
-    lines.push("  待确认 " + r.upload_pending + "，暂缓下载 " + r.deferred_downloads + "，错误 " + r.errors);
+    lines.push('<span class="k">同步完成</span>');
+    lines.push(row("下载", r.downloaded) + " · 上传 " + r.uploaded + " · 去重 " + r.matched);
+    lines.push(row("云端变化", r.remote_changed) + " · 删除 " + r.remote_deleted);
+    lines.push(row("本地新文件", r.new_local) + " · 变化 " + r.changed_local);
+    lines.push(row("待确认", r.upload_pending) + " · 暂缓下载 " + r.deferred_downloads);
+    lines.push(row("失败", r.errors) + (r.errors ? "（可展开日志查看）" : ""));
+    if (r.elapsed !== undefined && r.elapsed !== null) {
+      lines.push(row("耗时", r.elapsed) + (r.finished_at ? " · " + r.finished_at : ""));
+    }
   }
-  $("result-box").textContent = lines.join("\n");
+  setResult(lines.join("\n"));
+
+  const warn = $("scope-warn");
+  const est = ("remote_download_bytes" in r) ? r.remote_download_bytes : null;
+  if (d.space && est !== null && r.space_ok === false) {
+    warn.hidden = false;
+    warn.textContent = "预计需 " + fmtBytes(est) + "，当前剩余 " + fmtBytes(d.space.free) +
+      "，可能空间不足，建议改用只下载最近 N 天";
+  } else if (!d.space && d.last_error) {
+    warn.hidden = true;
+  } else if (d.last_result && d.last_result.space_ok === false && d.space) {
+    warn.hidden = false;
+    warn.textContent = "剩余空间不足，已暂停下载，已完成文件已保留";
+  } else {
+    warn.hidden = true;
+  }
 }
 
 async function refresh() {
@@ -818,20 +1164,47 @@ async function refresh() {
   }
 }
 
+const LOG_KEEP = 400;
+let logRaw = [];
+
+function appendLogs(items) {
+  const box = $("log-box");
+  if (box.dataset.init !== "1") { box.textContent = ""; box.dataset.init = "1"; }
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  for (const item of items) {
+    const text = item.text;
+    const m = /\b(INFO|WARN|WARNING|ERROR|DEBUG|CRITICAL|NOTICE)\b/.exec(text);
+    const span = document.createElement("span");
+    if (m) span.className = (m[1] === "WARNING" || m[1] === "NOTICE") ? "WARN" : m[1];
+    span.textContent = text + "\n";
+    box.appendChild(span);
+    logRaw.push(text);
+  }
+  while (logRaw.length > LOG_KEEP && box.firstChild) {
+    logRaw.shift();
+    box.removeChild(box.firstChild);
+  }
+  if (atEnd) box.scrollTop = box.scrollHeight;
+}
+
+// 脱敏：邮箱、密码/令牌/Cookie、用户名、IP
+function redactLine(s) {
+  return String(s)
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[邮箱已隐藏]")
+    .replace(/\b(password|passwd|pwd|token|cookie|session|secret|authorization|api[_-]?key)\b["']?\s*[:=]\s*["']?[^\s,;"']*/gi,
+      (m, k) => k + "=[已隐藏]")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/g, "Bearer [已隐藏]")
+    .replace(/\/home\/[^/\s]+/g, "/home/[用户]")
+    .replace(/\/root(?=\/)/g, "/[用户]")
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g, "[IP]");
+}
+
 async function refreshLogs() {
   try {
     const d = await call("/api/logs?after=" + logCursor);
     if (d.lines && d.lines.length) {
-      const box = $("log-box");
-      const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-      for (const item of d.lines) {
-        box.textContent += item.text + "\n";
-      }
+      appendLogs(d.lines);
       logCursor = d.next;
-      if (box.textContent.split("\n").length > 500) {
-        box.textContent = box.textContent.split("\n").slice(-300).join("\n");
-      }
-      if (atEnd) box.scrollTop = box.scrollHeight;
     }
   } catch (e) { /* ignore log fetch errors */ }
 }
@@ -842,9 +1215,10 @@ $("btn-save").addEventListener("click", async () => {
     : (scope && scope.value === "images" ? ["image"] : ["image", "video"]);
   const since = scope && scope.value === "days" ? Number($("cfg-days").value || 0) : 0;
   if (scope && scope.value === "days" && (!since || since <= 0)) {
-    msg("请填写最近天数。", "error");
-    return;
+    msg("请填写最近天数。", "error"); $("cfg-days").focus(); return;
   }
+  if (!validateFree()) { msg("保留空间不合法，请看红色提示。", "error"); $("cfg-free").focus(); return; }
+  if (!validateDirs()) { msg("上传目录有无效路径，请看红色提示。", "error"); $("cfg-uploads").focus(); return; }
   const freeMb = Number($("cfg-free").value || 0);
   msg("正在保存…");
   try {
@@ -899,8 +1273,56 @@ $("btn-logout").addEventListener("click", async () => {
 
 $("btn-login").addEventListener("click", () => {
   const sec = $("login-section");
-  sec.hidden = !sec.hidden;
-  if (!sec.hidden) $("email").focus();
+  if (sec.hidden) { sec.hidden = false; sec.open = true; $("email").focus(); }
+  else { sec.hidden = true; }
+});
+
+// 单选范围联动
+document.querySelectorAll('input[name="scope"]').forEach(el => {
+  el.addEventListener("change", () => { applyScopeLinkage(); validateFree(); });
+});
+$("cfg-days").addEventListener("input", () => {});
+$("cfg-free").addEventListener("input", () => { validateFree(); });
+$("cfg-uploads").addEventListener("input", () => { validateDirs(); });
+$("cfg-mirror").addEventListener("input", () => {
+  const v = $("cfg-mirror").value.trim();
+  $("mirror-note").classList.toggle("bad", !!v && !v.startsWith("/"));
+  if (v && !v.startsWith("/")) $("mirror-note").textContent = "需绝对路径";
+  else applyScopeLinkage();
+});
+
+// 常用目录快捷芯片
+document.querySelectorAll(".chipbtn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const dir = btn.dataset.dir;
+    const box = $("cfg-uploads");
+    const list = box.value.split("\n").map(s => s.trim()).filter(Boolean);
+    const i = list.indexOf(dir);
+    if (i >= 0) list.splice(i, 1); else list.push(dir);
+    box.value = list.join("\n");
+    btn.classList.toggle("on", list.includes(dir));
+    validateDirs();
+  });
+});
+
+// 复制脱敏日志
+$("btn-copylog").addEventListener("click", async () => {
+  if (!logRaw.length) { msg("暂无日志可复制。", "error"); return; }
+  const text = logRaw.map(redactLine).join("\n");
+  try {
+    await navigator.clipboard.writeText(text);
+    msg("已复制脱敏日志（" + logRaw.length + " 行）。", "ok");
+  } catch (e) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (e2) { ok = false; }
+    ta.remove();
+    msg(ok ? "已复制脱敏日志（" + logRaw.length + " 行）。" : "复制失败，请手动选择日志文本。",
+        ok ? "ok" : "error");
+  }
 });
 
 $("login-button").addEventListener("click", async () => {
@@ -917,6 +1339,7 @@ $("login-button").addEventListener("click", async () => {
     if (data.ok) {
       $("twofa-section").hidden = true;
       $("twosa-section").hidden = true;
+      $("login-section").hidden = true;
       msg(data.warning || "登录成功。", data.warning ? "" : "ok");
     } else if (data.stage === "2fa") {
       $("twofa-section").hidden = false;
@@ -945,6 +1368,7 @@ $("twofa-submit").addEventListener("click", async () => {
     const data = await call("/api/2fa", {code: $("twofa-code").value});
     if (data.ok) {
       $("twofa-section").hidden = true;
+      $("login-section").hidden = true;
       msg(data.warning || "登录成功。", data.warning ? "" : "ok");
     }
     refresh();
@@ -976,6 +1400,7 @@ $("twosa-submit").addEventListener("click", async () => {
     const data = await call("/api/2sa/verify", {code: $("twosa-code").value});
     if (data.ok) {
       $("twosa-section").hidden = true;
+      $("login-section").hidden = true;
       msg(data.warning || "登录成功。", data.warning ? "" : "ok");
     }
     refresh();
