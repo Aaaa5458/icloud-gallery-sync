@@ -1,0 +1,312 @@
+"""Adapter around the pyicloud web API client."""
+
+from __future__ import annotations
+
+import logging
+from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from .auth import create_service
+from .config import Config
+from .errors import AuthRequiredError, BackendError
+from .models import ChangeBatch, RemoteAsset, RemoteResource, UploadResult
+
+logger = logging.getLogger(__name__)
+
+_ROLE_KEYS = {
+    "primary": ("original", "medium", "thumb"),
+    "video": ("original_video", "medium_video", "thumb_video"),
+}
+
+_PHOTO_CACHE_SIZE = 256
+
+
+def _auth_and_connection_errors():
+    import pyicloud.exceptions as exc
+
+    auth_errors = tuple(
+        cls
+        for cls in (
+            getattr(exc, "PyiCloudFailedLoginException", None),
+            getattr(exc, "PyiCloudAuthRequiredException", None),
+            getattr(exc, "PyiCloud2FARequiredException", None),
+            getattr(exc, "PyiCloud2SARequiredException", None),
+            getattr(exc, "PyiCloudNoStoredPasswordAvailableException", None),
+            getattr(exc, "PyiCloudAccountLockedException", None),
+            getattr(exc, "PyiCloudPasswordException", None),
+            getattr(exc, "PyiCloudSecurityKeyException", None),
+            getattr(exc, "PyiCloudTrustedDevicePromptException", None),
+            getattr(exc, "PyiCloudTrustedDeviceVerificationException", None),
+        )
+        if cls is not None
+    )
+    connection_errors = tuple(
+        cls
+        for cls in (
+            getattr(exc, "PyiCloudConnectionException", None),
+            getattr(exc, "PyiCloudServiceUnavailable", None),
+            getattr(exc, "PyiCloudPCSTimeoutException", None),
+        )
+        if cls is not None
+    )
+    return auth_errors, connection_errors
+
+
+@contextmanager
+def _api_errors() -> Iterator[None]:
+    auth_errors, connection_errors = _auth_and_connection_errors()
+    try:
+        yield
+    except AuthRequiredError:
+        raise
+    except auth_errors as error:
+        raise AuthRequiredError(
+            "iCloud 会话已失效或需要二次验证，请重新运行 `igsync login`。"
+        ) from error
+    except connection_errors as error:
+        raise BackendError(f"iCloud 网络错误：{error}") from error
+
+
+class PyiCloudBackend:
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self._api = None
+        self._photos = None
+        self._album = None
+        self._photo_cache: OrderedDict[str, Any] = OrderedDict()
+
+    def connect(self) -> None:
+        if self._api is not None:
+            return
+        api = create_service(self.config, password=None)
+        if getattr(api, "requires_2fa", False) or getattr(api, "requires_2sa", False):
+            raise AuthRequiredError(
+                "iCloud 会话需要二次验证，请运行 `igsync login` 完成登录。"
+            )
+        with _api_errors():
+            photos = api.photos
+        self._api = api
+        self._photos = photos
+
+    @property
+    def api(self):
+        self.connect()
+        return self._api
+
+    @property
+    def photos(self):
+        self.connect()
+        return self._photos
+
+    def _album_obj(self):
+        if self._album is None:
+            self._album = self.photos.all
+        return self._album
+
+    # ---- conversion ------------------------------------------------------
+    def _remember_photo(self, asset_id: str, photo: Any) -> None:
+        self._photo_cache[asset_id] = photo
+        self._photo_cache.move_to_end(asset_id)
+        while len(self._photo_cache) > _PHOTO_CACHE_SIZE:
+            self._photo_cache.popitem(last=False)
+
+    def _get_photo(self, asset_id: str):
+        photo = self._photo_cache.get(asset_id)
+        if photo is not None:
+            self._photo_cache.move_to_end(asset_id)
+            return photo
+        with _api_errors():
+            photo = self._album_obj().get(asset_id)
+        if photo is not None:
+            self._remember_photo(asset_id, photo)
+        return photo
+
+    @staticmethod
+    def _pick(resources: dict[str, Any], keys: tuple[str, ...]):
+        for key in keys:
+            resource = resources.get(key)
+            if resource is None:
+                continue
+            if getattr(resource, "url", None):
+                return key, resource
+        return None
+
+    def _convert_photo(self, photo: Any) -> RemoteAsset:
+        media_type = "video" if str(getattr(photo, "item_type", "image")) == "movie" else "image"
+        resources = dict(getattr(photo, "resources", {}) or {})
+        selected: dict[str, RemoteResource] = {}
+
+        primary = self._pick(resources, _ROLE_KEYS["primary"])
+        if primary is not None:
+            key, raw = primary
+            selected["primary"] = RemoteResource(
+                role="primary",
+                key=getattr(raw, "key", None) or key,
+                filename=getattr(raw, "filename", None) or getattr(photo, "filename", ""),
+                size=getattr(raw, "size", None),
+                fingerprint=getattr(raw, "checksum", None),
+                media_type=media_type,
+            )
+
+        is_live = bool(getattr(photo, "is_live_photo", False))
+        if media_type == "image" and is_live:
+            video = self._pick(resources, _ROLE_KEYS["video"])
+            if video is not None:
+                key, raw = video
+                selected["video"] = RemoteResource(
+                    role="video",
+                    key=getattr(raw, "key", None) or key,
+                    filename=getattr(raw, "filename", None) or getattr(photo, "filename", ""),
+                    size=getattr(raw, "size", None),
+                    fingerprint=getattr(raw, "checksum", None),
+                    media_type="video",
+                )
+
+        if not selected:
+            logger.warning("iCloud asset %s has no downloadable resource", getattr(photo, "id", "?"))
+        primary_resource = selected.get("primary")
+        filename = (
+            getattr(photo, "filename", None)
+            or (primary_resource.filename if primary_resource else None)
+            or str(getattr(photo, "id", "asset"))
+        )
+        asset = RemoteAsset(
+            asset_id=str(photo.id),
+            master_id=getattr(photo, "master_id", None),
+            filename=filename,
+            media_type=media_type,
+            is_live_photo=is_live,
+            size=getattr(photo, "size", None)
+            or (primary_resource.size if primary_resource else None),
+            asset_date=getattr(photo, "asset_date", None),
+            added_date=getattr(photo, "added_date", None),
+            fingerprint=primary_resource.fingerprint if primary_resource else None,
+            resources=selected,
+        )
+        self._remember_photo(asset.asset_id, photo)
+        return asset
+
+    # ---- CloudBackend interface -----------------------------------------
+    def current_cursor(self) -> str | None:
+        with _api_errors():
+            return self.photos.sync_cursor()
+
+    def list_assets(self):
+        with _api_errors():
+            album = self._album_obj()
+            for photo in album:
+                yield self._convert_photo(photo)
+
+    def list_recent(self, limit: int | None = None):
+        """Yield the newest assets first using the Recently Added index.
+
+        Iterating the whole "All Photos" smart album for one change is slow and
+        querying a single new upload by ID can fall back to a full-library
+        scan. The recently-added index is both fast and sufficient for
+        incremental refreshes.
+        """
+
+        with _api_errors():
+            album = self._album_obj()
+            library = getattr(album, "_library", None)
+            if library is None or not hasattr(library, "recently_added"):
+                raise BackendError("pyicloud does not expose a recently-added PhotoLibrary")
+            recent_album = library.recently_added()
+            count = 0
+            for photo in recent_album:
+                yield self._convert_photo(photo)
+                count += 1
+                if limit is not None and count >= limit:
+                    break
+
+    def get_asset(self, asset_id: str) -> RemoteAsset | None:
+        with _api_errors():
+            photo = self._album_obj().get(asset_id)
+        if photo is None:
+            return None
+        self._remember_photo(asset_id, photo)
+        return self._convert_photo(photo)
+
+    def changes(self, cursor: str | None) -> ChangeBatch:
+        changed: list[str] = []
+        deleted: list[str] = []
+        masters: list[str] = []
+        with _api_errors():
+            for event in self.photos.iter_changes(since=cursor):
+                record_name = getattr(event, "record_name", None) or ""
+                deleted_flag = bool(getattr(event, "deleted", False))
+                kind = getattr(event, "kind", "")
+                record_type = getattr(event, "record_type", None)
+                if kind == "deleted" or deleted_flag:
+                    if record_name:
+                        deleted.append(record_name)
+                elif record_type == "CPLAsset":
+                    if record_name:
+                        changed.append(record_name)
+                elif record_type == "CPLMaster":
+                    if record_name:
+                        masters.append(record_name)
+            new_cursor = self.photos.sync_cursor() or cursor
+        return ChangeBatch(
+            changed_assets=changed,
+            deleted_records=deleted,
+            master_changes=masters,
+            cursor=new_cursor,
+        )
+
+    def download(self, asset_id: str, resource_key: str, destination: Path) -> None:
+        photo = self._get_photo(asset_id)
+        if photo is None:
+            raise BackendError(f"iCloud asset {asset_id} is not available")
+        resources = dict(getattr(photo, "resources", {}) or {})
+        resource = resources.get(resource_key)
+        url = getattr(resource, "url", None) if resource is not None else None
+        if not url:
+            raise BackendError(f"iCloud asset {asset_id} has no {resource_key} resource")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+
+        # Prefer the streaming client when pyicloud provides it. Large videos
+        # should not have to fit in memory.
+        client = getattr(self.photos, "private_client", None)
+        streamer = getattr(client, "download_asset_stream", None) if client else None
+        if callable(streamer):
+            try:
+                with _api_errors():
+                    with open(destination, "wb") as handle:
+                        for chunk in streamer(url, chunk_size=256 * 1024):
+                            if chunk:
+                                handle.write(chunk)
+                if destination.is_file() and destination.stat().st_size > 0:
+                    return
+            except AuthRequiredError:
+                raise
+            except Exception as error:  # noqa: BLE001 - fall back to pyicloud's API
+                logger.debug("stream download failed for %s: %s", asset_id, error)
+
+        with _api_errors():
+            data = photo.download(version=resource_key)
+        if data is None:
+            raise BackendError(f"iCloud returned no bytes for {asset_id}/{resource_key}")
+        destination.write_bytes(data)
+        if destination.stat().st_size == 0:
+            raise BackendError(f"iCloud returned an empty file for {asset_id}/{resource_key}")
+
+    def upload(self, path: str) -> UploadResult:
+        uploader = getattr(self.photos, "upload", None)
+        if uploader is None:
+            uploader = getattr(self.photos, "upload_file", None)
+        if uploader is None:
+            raise BackendError("this pyicloud version has no Photos upload method")
+        with _api_errors():
+            photo = uploader(path)
+        if photo is None:
+            return UploadResult(asset_id=None)
+        self._remember_photo(str(photo.id), photo)
+        return UploadResult(
+            asset_id=str(photo.id),
+            master_id=getattr(photo, "master_id", None),
+            asset=self._convert_photo(photo),
+        )

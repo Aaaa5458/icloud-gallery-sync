@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "icloud-gallery-sync"
+version = "0.1.0"
+description = "Bidirectional, deduplicated iCloud Photos library sync for Android/desktop folders."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "iCloud Gallery Sync contributors" }]
+keywords = ["icloud", "photos", "android", "sync", "termux", "dedupe"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: Android",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Multimedia :: Graphics",
+]
+dependencies = [
+  "pyicloud>=2026.11.1,<2027.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Aaaa5458/icloud-gallery-sync"
+Repository = "https://github.com/Aaaa5458/icloud-gallery-sync"
+Issues = "https://github.com/Aaaa5458/icloud-gallery-sync/issues"
+Changelog = "https://github.com/Aaaa5458/icloud-gallery-sync/commits/main"
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+igsync = "igsync.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]

@@ -1,0 +1,742 @@
+"""Local-only web onboarding page for Apple login.
+
+Apple's SRP login needs the account password plus a 2FA code. On a phone there
+may be no comfortable terminal, so `igsync web` serves a small page on
+127.0.0.1. The password is posted only to this local process, held in memory
+for the login, and never written to config, state, logs, or the page. A random
+path token protects the page from other local apps.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import secrets
+import threading
+from dataclasses import replace
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+from .auth import create_service
+from .config import Config, save_config
+from .errors import AuthRequiredError, BackendError, SyncError
+from .state import State
+
+logger = logging.getLogger(__name__)
+
+MAX_BODY = 64 * 1024
+
+
+class WebError(Exception):
+    pass
+
+
+def _iso_now() -> str:
+    return datetime.now(tz=timezone.utc).isoformat()
+
+
+def _session_exists(cookie_dir: str) -> bool:
+    path = Path(cookie_dir)
+    if not path.is_dir():
+        return False
+    return any(path.glob("*.cookiejar")) or any(path.glob("*.session"))
+
+
+class LoginWebApp:
+    def __init__(self, config: Config, config_path: str) -> None:
+        self.config = config
+        self.config_path = config_path
+        self.token = secrets.token_urlsafe(24)
+        self.lock = threading.Lock()
+        self.api: Any = None
+        self.stage: str | None = None  # "2fa" | "2sa"
+        self.notice: str | None = None
+        self.devices: list[dict[str, Any]] = []
+        self.sent_device_index: int | None = None
+        self.pending_email: str | None = None
+        self.pending_region: str | None = None
+        self.last_success: str | None = None
+
+    def reset_pending(self) -> None:
+        api = self.api
+        if api is not None:
+            try:
+                api._password_raw = None  # best-effort: drop password from memory
+            except Exception:  # noqa: BLE001
+                pass
+        self.api = None
+        self.stage = None
+        self.notice = None
+        self.devices = []
+        self.sent_device_index = None
+        self.pending_email = None
+        self.pending_region = None
+
+    def _device_names(self) -> list[str]:
+        names: list[str] = []
+        for device in self.devices:
+            name = device.get("deviceName") if isinstance(device, dict) else None
+            names.append(str(name or "未知设备"))
+        return names
+
+    def status(self) -> dict[str, Any]:
+        counts: dict[str, int] = {}
+        db_path = Path(self.config.state_db_path)
+        if db_path.exists():
+            try:
+                state = State(db_path)
+                try:
+                    counts = state.counts()
+                finally:
+                    state.close()
+            except Exception as error:  # noqa: BLE001
+                logger.debug("Cannot read state DB from web UI: %s", error)
+        with self.lock:
+            return {
+                "config": {
+                    "apple_id": self.config.apple_id,
+                    "region": self.config.region,
+                    "mirror_dir": self.config.mirror_dir,
+                    "upload_dirs": list(self.config.upload_dirs),
+                },
+                "stage": self.stage,
+                "notice": self.notice,
+                "devices": self._device_names() if self.stage == "2sa" else [],
+                "code_sent": self.sent_device_index is not None,
+                "pending_email": self.pending_email,
+                "session_exists": _session_exists(self.config.cookie_dir),
+                "last_success": self.last_success,
+                "counts": counts,
+            }
+
+    def _notice_from_api(self, api: Any) -> str | None:
+        getter = getattr(api, "two_factor_delivery_notice", None)
+        if callable(getter):
+            try:
+                return getter()
+            except Exception:  # noqa: BLE001
+                return None
+        return None
+
+    def _two_factor_method(self, api: Any) -> str | None:
+        getter = getattr(api, "two_factor_delivery_method", None)
+        if callable(getter):
+            try:
+                return getter()
+            except Exception:  # noqa: BLE001
+                return None
+        return None
+
+    def _request_two_factor(self, api: Any) -> None:
+        method = self._two_factor_method(api)
+        if method == "security_key":
+            raise WebError(
+                "此账号要求使用安全密钥，当前网页登录暂不支持。"
+                "请改用完整 iCloud 客户端或支持安全密钥的设备。"
+            )
+        try:
+            delivered = api.request_2fa_code()
+        except Exception as error:  # noqa: BLE001 - a code may already be visible
+            logger.info("2FA request raised; continuing with existing challenge: %s", error)
+            delivered = True
+        if delivered is False and self._two_factor_method(api) == "security_key":
+            raise WebError(
+                "此账号要求使用安全密钥，当前网页登录暂不支持。"
+            )
+
+    def _finish(self, api: Any) -> dict[str, Any]:
+        warnings: list[str] = []
+        try:
+            api.photos.sync_cursor()
+        except Exception as error:  # noqa: BLE001
+            warnings.append(
+                "已登录，但读取 iCloud 照片库失败："
+                f"{error}。如果开启了「高级数据保护」，请在 iPhone 设置里打开"
+                "「在网页上访问 iCloud 数据」。"
+            )
+        try:
+            session = getattr(api, "session", None)
+            if session is not None and callable(getattr(session, "save", None)):
+                session.save()
+        except Exception:  # noqa: BLE001
+            pass
+
+        self.config.apple_id = self.pending_email or self.config.apple_id
+        self.config.region = self.pending_region or self.config.region
+        try:
+            save_config(self.config, self.config_path)
+        except Exception as error:  # noqa: BLE001
+            warnings.append(f"登录成功，但保存配置文件失败：{error}")
+        try:
+            api._password_raw = None
+        except Exception:  # noqa: BLE001
+            pass
+        self.last_success = _iso_now()
+        self.reset_pending()
+        return {"ok": True, "warning": "\n".join(warnings) or None}
+
+    def login(self, email: str, password: str, region: str) -> dict[str, Any]:
+        email = (email or "").strip()
+        region = (region or self.config.region or "auto").strip().lower()
+        if not email or not password:
+            raise WebError("请填写 Apple ID 和密码。")
+        if region not in {"auto", "cn", "global"}:
+            raise WebError("区域参数无效。")
+        with self.lock:
+            if self.stage is not None or self.api is not None:
+                raise WebError("上一次登录仍在等待验证码，请先完成或取消。")
+            temp_config = replace(self.config, apple_id=email, region=region)
+            try:
+                api = create_service(temp_config, password=password)
+            except (AuthRequiredError, BackendError) as error:
+                raise WebError(f"登录失败：{error}") from error
+            except Exception as error:  # noqa: BLE001
+                raise WebError(f"登录失败：{error}") from error
+            self.pending_email = email
+            self.pending_region = region
+            if getattr(api, "requires_2sa", False):
+                devices = list(getattr(api, "trusted_devices", []) or [])
+                if not devices:
+                    self.reset_pending()
+                    raise WebError("此账号要求两步验证，但没有可用的受信任设备。")
+                self.api = api
+                self.devices = devices
+                self.stage = "2sa"
+                self.notice = "这是旧版两步验证。请选择设备并发送验证码。"
+                return {"ok": False, "stage": "2sa", "devices": self._device_names(),
+                        "notice": self.notice}
+            if getattr(api, "requires_2fa", False):
+                try:
+                    self._request_two_factor(api)
+                except WebError:
+                    self.reset_pending()
+                    raise
+                self.api = api
+                self.stage = "2fa"
+                self.notice = (
+                    self._notice_from_api(api)
+                    or "Apple 已向你的受信任设备发送验证码（或要求你在设备上确认）。"
+                )
+                return {"ok": False, "stage": "2fa", "notice": self.notice}
+            result = self._finish(api)
+            return result
+
+    def verify_2fa(self, code: str) -> dict[str, Any]:
+        code = (code or "").strip().replace(" ", "")
+        with self.lock:
+            if self.stage != "2fa" or self.api is None:
+                raise WebError("当前没有等待中的验证码。")
+            if not code:
+                raise WebError("请输入验证码。")
+            api = self.api
+            if not api.validate_2fa_code(code):
+                raise WebError("验证码不正确，请重试。")
+            if not getattr(api, "is_trusted_session", True):
+                try:
+                    api.trust_session()
+                except Exception as error:  # noqa: BLE001
+                    logger.info("trust_session failed after 2FA: %s", error)
+            return self._finish(api)
+
+    def resend_2fa(self) -> dict[str, Any]:
+        with self.lock:
+            if self.stage != "2fa" or self.api is None:
+                raise WebError("当前没有等待中的验证码。")
+            try:
+                self.api.request_2fa_code()
+            except Exception as error:  # noqa: BLE001
+                raise WebError(f"重新发送失败：{error}") from error
+            self.notice = (
+                self._notice_from_api(self.api) or "验证码已重新发送。"
+            )
+            return {"ok": True, "stage": "2fa", "notice": self.notice}
+
+    def send_2sa(self, index: int) -> dict[str, Any]:
+        with self.lock:
+            if self.stage != "2sa" or self.api is None:
+                raise WebError("当前没有等待中的设备验证。")
+            if index < 0 or index >= len(self.devices):
+                raise WebError("设备编号无效。")
+            device = self.devices[index]
+            try:
+                sent = self.api.send_verification_code(device)
+            except Exception as error:  # noqa: BLE001
+                raise WebError(f"发送验证码失败：{error}") from error
+            if not sent:
+                raise WebError("发送验证码失败。")
+            self.sent_device_index = index
+            return {"ok": True, "stage": "2sa", "code_sent": True}
+
+    def verify_2sa(self, code: str) -> dict[str, Any]:
+        code = (code or "").strip()
+        with self.lock:
+            if self.stage != "2sa" or self.api is None:
+                raise WebError("当前没有等待中的设备验证。")
+            if self.sent_device_index is None:
+                raise WebError("请先向设备发送验证码。")
+            if not code:
+                raise WebError("请输入验证码。")
+            device = self.devices[self.sent_device_index]
+            try:
+                valid = self.api.validate_verification_code(device, code)
+            except Exception as error:  # noqa: BLE001
+                raise WebError(f"验证码验证失败：{error}") from error
+            if not valid:
+                raise WebError("验证码不正确，请重试。")
+            return self._finish(self.api)
+
+    def cancel(self) -> None:
+        with self.lock:
+            self.reset_pending()
+
+
+class _Handler(BaseHTTPRequestHandler):
+    server_version = "igsync-web"
+    protocol_version = "HTTP/1.1"
+
+    @property
+    def app(self) -> LoginWebApp:
+        return self.server.app  # type: ignore[attr-defined]
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        # Never log query strings (the random access token lives there).
+        return
+
+    def _parse_cookies(self) -> dict[str, str]:
+        result: dict[str, str] = {}
+        header = self.headers.get("Cookie", "")
+        for part in header.split(";"):
+            if "=" not in part:
+                continue
+            key, value = part.split("=", 1)
+            result[key.strip()] = value.strip()
+        return result
+
+    def _authorized(self) -> bool:
+        return self._parse_cookies().get("igsync_access") == self.app.token
+
+    def _send(self, code: int, payload: bytes, content_type: str, extra=None) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for key, value in (extra or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        if payload:
+            self.wfile.write(payload)
+
+    def _json(self, code: int, data: dict[str, Any]) -> None:
+        payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self._send(code, payload, "application/json; charset=utf-8")
+
+    def _forbidden(self) -> None:
+        self._send(
+            403,
+            "<h1>403</h1><p>请使用 <code>igsync web</code> 打印的带令牌链接打开本页。</p>".encode(),
+            "text/html; charset=utf-8",
+        )
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urlsplit(self.path)
+        if parsed.path in {"/", "/index.html"}:
+            token = parse_qs(parsed.query).get("t", [None])[0]
+            if token == self.app.token:
+                self._send(
+                    302,
+                    b"",
+                    "text/plain; charset=utf-8",
+                    extra={
+                        "Location": "/",
+                        "Set-Cookie": "igsync_access="
+                        + self.app.token
+                        + "; HttpOnly; SameSite=Strict; Path=/",
+                    },
+                )
+                return
+        if not self._authorized():
+            self._forbidden()
+            return
+        if parsed.path in {"/", "/index.html"}:
+            self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+        elif parsed.path == "/api/status":
+            self._json(200, self.app.status())
+        elif parsed.path == "/favicon.ico":
+            self._send(204, b"", "image/x-icon")
+        else:
+            self._json(404, {"error": "not found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        if not self._authorized():
+            self._forbidden()
+            return
+        parsed = urlsplit(self.path)
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            length = 0
+        if length < 0 or length > MAX_BODY:
+            self._json(413, {"error": "request too large"})
+            return
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8")) if raw else {}
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._json(400, {"error": "invalid JSON"})
+            return
+        if not isinstance(data, dict):
+            self._json(400, {"error": "invalid request"})
+            return
+        try:
+            if parsed.path == "/api/login":
+                result = self.app.login(
+                    str(data.get("email", "")),
+                    str(data.get("password", "")),
+                    str(data.get("region", "auto")),
+                )
+                self._json(200, result)
+            elif parsed.path == "/api/2fa":
+                self._json(200, self.app.verify_2fa(str(data.get("code", ""))))
+            elif parsed.path == "/api/resend-2fa":
+                self._json(200, self.app.resend_2fa())
+            elif parsed.path == "/api/2sa/send":
+                index = data.get("index")
+                if not isinstance(index, int):
+                    raise WebError("设备编号无效。")
+                self._json(200, self.app.send_2sa(index))
+            elif parsed.path == "/api/2sa/verify":
+                self._json(200, self.app.verify_2sa(str(data.get("code", ""))))
+            elif parsed.path == "/api/cancel":
+                self.app.cancel()
+                self._json(200, {"ok": True})
+            else:
+                self._json(404, {"error": "not found"})
+        except WebError as error:
+            self._json(400, {"error": str(error)})
+        except (AuthRequiredError, BackendError, SyncError) as error:
+            self._json(400, {"error": str(error)})
+        except Exception as error:  # noqa: BLE001
+            logger.exception("Unhandled web login error")
+            self._json(500, {"error": f"服务器错误：{error}"})
+
+
+class LoginWebServer:
+    def __init__(self, config: Config, config_path: str, *, port: int = 8787) -> None:
+        self.config = config
+        self.config_path = config_path
+        self.port = port
+        self.app = LoginWebApp(config, config_path)
+        self.httpd: ThreadingHTTPServer | None = None
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/?t={self.app.token}"
+
+    def serve_forever(self) -> None:
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", self.port), _Handler)
+        self.httpd.app = self.app  # type: ignore[attr-defined]
+        print(f"在手机/电脑浏览器打开：{self.url}", flush=True)
+        print("这个页面只监听 127.0.0.1；密码只用于本机登录，不会写入配置。", flush=True)
+        print("登录完成后按 Ctrl+C 停止这个本地页面。", flush=True)
+        try:
+            self.httpd.serve_forever()
+        finally:
+            self.httpd.server_close()
+
+    def close(self) -> None:
+        if self.httpd is not None:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+
+
+PAGE = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>相镜 · 登录 Apple 账号</title>
+<style>
+:root { --bg:#f3f4f6; --card:#fff; --text:#111827; --muted:#6b7280; --line:#e5e7eb;
+        --primary:#2563eb; --danger:#b91c1c; --ok:#047857; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#0f172a; --card:#111827; --text:#f9fafb; --muted:#9ca3af; --line:#374151;
+          --primary:#60a5fa; --danger:#f87171; --ok:#34d399; }
+}
+* { box-sizing: border-box; }
+body { margin:0; padding:22px 14px 40px; background:var(--bg); color:var(--text);
+       font:16px/1.55 system-ui, -apple-system, "PingFang SC", "Noto Sans SC", sans-serif; }
+main { max-width:480px; margin:0 auto; }
+h1 { font-size:24px; margin:0 0 4px; letter-spacing:-.01em; }
+h1 small { font-weight:500; color:var(--muted); font-size:13px; margin-left:6px; }
+h2 { font-size:17px; margin:0 0 12px; }
+p { margin:8px 0; }
+.muted { color:var(--muted); font-size:14px; }
+section, .card { background:var(--card); border:1px solid var(--line); border-radius:14px;
+                 padding:16px; margin-top:14px; }
+label { display:block; margin:12px 0 0; font-size:14px; color:var(--muted); }
+input, select { width:100%; margin-top:5px; padding:11px 12px; font:inherit; color:var(--text);
+                background:var(--card); border:1px solid var(--line); border-radius:10px; }
+input:focus, select:focus { outline:2px solid color-mix(in srgb, var(--primary) 45%, transparent);
+                            border-color:var(--primary); }
+button { display:inline-flex; align-items:center; justify-content:center; min-height:44px;
+         margin-top:14px; padding:0 16px; font:inherit; font-weight:600; cursor:pointer;
+         color:#fff; background:var(--primary); border:0; border-radius:10px; }
+button.secondary { color:var(--text); background:transparent; border:1px solid var(--line); }
+button.block { width:100%; }
+button:disabled { opacity:.55; cursor:default; }
+#message { min-height:1.5em; margin:12px 0 0; font-size:14px; white-space:pre-wrap; }
+#message.error { color:var(--danger); }
+#message.ok { color:var(--ok); }
+.status { font-size:13px; color:var(--muted); }
+.status div { display:flex; justify-content:space-between; gap:12px; padding:5px 0;
+              border-bottom:1px dashed var(--line); }
+.status div:last-child { border-bottom:0; }
+.hint { margin-top:16px; color:var(--muted); font-size:12px; }
+[hidden] { display:none !important; }
+code { font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>相镜 <small>iCloud Gallery Sync</small></h1>
+  <p class="muted">登录 Apple 账号，开始 iCloud 照片 ↔ 本机相册的双向同步。</p>
+  <p id="message" role="status"></p>
+
+  <section id="login-section">
+    <h2>登录 Apple 账号</h2>
+    <form id="login-form" autocomplete="on">
+      <label>Apple ID
+        <input id="email" name="email" type="email" autocomplete="username"
+               inputmode="email" required>
+      </label>
+      <label>密码
+        <input id="password" name="password" type="password"
+               autocomplete="current-password" required>
+      </label>
+      <label>账号区域
+        <select id="region" name="region">
+          <option value="auto">自动（默认）</option>
+          <option value="cn">中国大陆（iCloud.com.cn）</option>
+          <option value="global">其他地区</option>
+        </select>
+      </label>
+      <button class="block" type="submit" id="login-button">登录</button>
+    </form>
+    <p class="hint">密码只发送到本机 127.0.0.1 的这个页面，仅用于本次 Apple
+      登录，不会写入配置文件、状态库或日志。登录会话 Cookie 会保存在本机
+      Cookie 目录中。</p>
+  </section>
+
+  <section id="twofa-section" hidden>
+    <h2>输入验证码</h2>
+    <p id="twofa-notice" class="muted"></p>
+    <form id="twofa-form">
+      <label>6 位验证码
+        <input id="twofa-code" inputmode="numeric" autocomplete="one-time-code"
+               maxlength="10" required>
+      </label>
+      <button type="submit">验证并登录</button>
+      <button type="button" class="secondary" id="twofa-resend">重新发送验证码</button>
+      <button type="button" class="secondary" id="twofa-cancel">取消</button>
+    </form>
+  </section>
+
+  <section id="twosa-section" hidden>
+    <h2>两步验证</h2>
+    <p class="muted">选择接收验证码的受信任设备。</p>
+    <select id="twosa-device"></select>
+    <button type="button" id="twosa-send">发送验证码</button>
+    <form id="twosa-form" hidden>
+      <label>验证码
+        <input id="twosa-code" inputmode="numeric" autocomplete="one-time-code" required>
+      </label>
+      <button type="submit">验证并登录</button>
+      <button type="button" class="secondary" id="twosa-cancel">取消</button>
+    </form>
+  </section>
+
+  <section id="success-section" hidden>
+    <h2>登录成功</h2>
+    <p>Apple 会话已保存。现在可以运行 <code>igsync sync</code> 查看一次结果，
+      或运行 <code>igsync run</code> 开始常驻双向同步。</p>
+  </section>
+
+  <section class="card">
+    <h2>当前状态</h2>
+    <div class="status" id="status-box">
+      <div><span>登录会话</span><span id="s-session">…</span></div>
+      <div><span>Apple ID</span><span id="s-email">…</span></div>
+      <div><span>iCloud 资产</span><span id="s-remote">…</span></div>
+      <div><span>本地文件</span><span id="s-local">…</span></div>
+      <div><span>关联（已去重）</span><span id="s-links">…</span></div>
+      <div><span>iCloud 下载目录</span><span id="s-mirror">…</span></div>
+    </div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const msg = (text, kind) => {
+  const el = $("message");
+  el.textContent = text || "";
+  el.className = kind || "";
+};
+async function call(path, body) {
+  const res = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: body === undefined ? {} : {"Content-Type": "application/json"},
+    body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: "same-origin",
+  });
+  let data = {};
+  try { data = await res.json(); } catch (e) { /* keep empty */ }
+  if (!res.ok) throw new Error(data.error || ("请求失败（" + res.status + "）"));
+  return data;
+}
+function showSection(name) {
+  for (const id of ["login-section", "twofa-section", "twosa-section", "success-section"]) {
+    $(id).hidden = id !== name;
+  }
+}
+function renderStatus(data) {
+  const c = data.counts || {};
+  $("s-session").textContent = data.session_exists ? "已保存" : "未登录";
+  $("s-email").textContent = data.config.apple_id || "未设置";
+  $("s-remote").textContent = c.remote_present === undefined ? "—" : c.remote_present;
+  $("s-local").textContent = c.local_present === undefined ? "—" : c.local_present;
+  $("s-links").textContent = c.links === undefined ? "—" : c.links;
+  $("s-mirror").textContent = data.config.mirror_dir || "未设置";
+}
+async function refreshStatus() {
+  try {
+    const data = await call("/api/status");
+    renderStatus(data);
+    if (!$("email").value) $("email").value = data.config.apple_id || "";
+    if (data.config.region) $("region").value = data.config.region;
+    if (data.stage === "2fa") {
+      showSection("twofa-section");
+      $("twofa-notice").textContent = data.notice || "";
+    } else if (data.stage === "2sa") {
+      showSection("twosa-section");
+      const select = $("twosa-device");
+      select.textContent = "";
+      data.devices.forEach((name, index) => {
+        const opt = document.createElement("option");
+        opt.value = String(index);
+        opt.textContent = name;
+        select.appendChild(opt);
+      });
+      if (data.code_sent) $("twosa-form").hidden = false;
+    }
+    return data;
+  } catch (e) {
+    msg(e.message || String(e), "error");
+  }
+}
+function busy(button, on) {
+  button.disabled = on;
+  button.textContent = on ? "请稍候…" : button.dataset.label || button.textContent;
+}
+$("login-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("login-button");
+  msg("正在登录 Apple，请稍候…");
+  button.disabled = true;
+  try {
+    const data = await call("/api/login", {
+      email: $("email").value.trim(),
+      password: $("password").value,
+      region: $("region").value,
+    });
+    $("password").value = "";
+    if (data.ok) {
+      showSection("success-section");
+      msg(data.warning || "登录成功。", data.warning ? "" : "ok");
+    } else if (data.stage === "2fa") {
+      showSection("twofa-section");
+      $("twofa-notice").textContent = data.notice || "";
+      msg("请输入受信任设备上显示的验证码。");
+    } else if (data.stage === "2sa") {
+      showSection("twosa-section");
+      const select = $("twosa-device");
+      select.textContent = "";
+      data.devices.forEach((name, index) => {
+        const opt = document.createElement("option");
+        opt.value = String(index);
+        opt.textContent = name;
+        select.appendChild(opt);
+      });
+      msg("请选择设备并发送验证码。");
+    }
+    refreshStatus();
+  } catch (e) {
+    msg(e.message || String(e), "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+$("twofa-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  msg("正在验证…");
+  try {
+    const data = await call("/api/2fa", {code: $("twofa-code").value});
+    if (data.ok) {
+      showSection("success-section");
+      msg(data.warning || "登录成功。", data.warning ? "" : "ok");
+    }
+    refreshStatus();
+  } catch (e) {
+    msg(e.message || String(e), "error");
+  }
+});
+$("twofa-resend").addEventListener("click", async () => {
+  try {
+    const data = await call("/api/resend-2fa", {});
+    $("twofa-notice").textContent = data.notice || "";
+    msg("验证码已重新发送。", "ok");
+  } catch (e) { msg(e.message || String(e), "error"); }
+});
+$("twofa-cancel").addEventListener("click", async () => {
+  try {
+    await call("/api/cancel", {});
+    showSection("login-section");
+    msg("已取消这次登录。");
+  } catch (e) { msg(e.message || String(e), "error"); }
+});
+$("twosa-send").addEventListener("click", async () => {
+  try {
+    await call("/api/2sa/send", {index: Number($("twosa-device").value)});
+    $("twosa-form").hidden = false;
+    msg("验证码已发送，请查收。");
+  } catch (e) { msg(e.message || String(e), "error"); }
+});
+$("twosa-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  msg("正在验证…");
+  try {
+    const data = await call("/api/2sa/verify", {code: $("twosa-code").value});
+    if (data.ok) {
+      showSection("success-section");
+      msg(data.warning || "登录成功。", data.warning ? "" : "ok");
+    }
+    refreshStatus();
+  } catch (e) { msg(e.message || String(e), "error"); }
+});
+$("twosa-cancel").addEventListener("click", async () => {
+  try {
+    await call("/api/cancel", {});
+    showSection("login-section");
+    $("twosa-form").hidden = true;
+    msg("已取消这次登录。");
+  } catch (e) { msg(e.message || String(e), "error"); }
+});
+refreshStatus();
+</script>
+</body>
+</html>
+"""

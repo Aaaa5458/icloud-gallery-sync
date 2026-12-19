@@ -1,0 +1,306 @@
+# 相镜 · iCloud Gallery Sync
+
+[![tests](https://github.com/Aaaa5458/icloud-gallery-sync/actions/workflows/ci.yml/badge.svg)](https://github.com/Aaaa5458/icloud-gallery-sync/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+
+把 iCloud 照片图库**双向、自动、按内容去重**地同步到 Android（或其他本机）文件夹：
+
+- iCloud 的新照片、视频 → 下载到本机（默认 `/sdcard/Pictures/iCloud`）；
+- 本机相机/截图目录里的新照片、视频 → 上传到 iCloud；
+- 两个方向都只新增和更新，**不会自动删除任何一边的文件**；
+- 同一份内容不会因为来回同步而重复上传或重复下载；
+- 内存用量低、无数据库服务、无遥测，所有文件留在本机。
+
+> 这是给「想用 Android 手机/一台常开的 Linux 机器镜像 iCloud 相册」的人做的
+> 轻量同步守护进程，不是完整的 iCloud 客户端：备忘录、日历、iCloud Drive
+> 等不在范围内。如果你需要这些，可以看看文末列出的其他开源项目。
+
+## 当前状态
+
+0.1.0：
+
+- 双向同步引擎、内容哈希去重、下载后字节级复核、断点重试、上传失败退避、状态库、本地登录页、CLI 已实现；
+- 35 个离线测试全部通过（用带内容寻址上传的模拟 iCloud 后端，覆盖下载、上传、重复内容、Live Photo 资源、删除墓碑、冲突命名、失败重试、空间保护、预览等）；
+- 已用真实账号验证国区登录、全库索引和小批量上传（含一次 iCloud 返回 500 但实际已创建资产的歧义恢复）；按测试者要求没有在手机上真正下载 iCloud 照片，下载方向由模拟后端测试覆盖；
+- Apple 的网页接口会变化，遇到问题请带上脱敏日志提 issue。
+
+## 为什么不是另一个 AClouDroid / Skykeep？
+
+这两个都是很完整的开源项目，如果目标只是「在 Android 上浏览 iCloud」，先看它们：
+
+- [AClouDroid](https://github.com/CuteCatGYH/AClouDroid) — Android 上原生浏览 iCloud 照片、自动备份本地相册、Live Photo 转换等（GPL-3.0）。
+- [Skykeep](https://github.com/YashwanthKamireddi/Skykeep) — Rust 引擎，iCloud 备忘录/提醒/日历/联系人/Drive/照片，桌面和 Android（GPL-3.0）。
+
+本项目选的是另一条路：
+
+- **只做照片和视频的文件夹镜像**，把 iCloud 图库落到一个普通本地目录，方便 Android 图库、
+  Syncthing、备份脚本等直接消费；
+- **对内容去重是核心约束**，不依赖文件名/时间戳：下载前后都用内容哈希核对，上传后把 iCloud
+  返回的资产 ID 关联回本地文件；
+- **很轻**：Python + SQLite + 一个文件锁；没有原生 UI 依赖，能在 DSH Go 内置的 Ubuntu、
+  Termux、Linux/macOS/Windows 上跑；
+- **MIT 许可**，方便二次集成；
+- 删除默认不传播，适合「云上留一份」的备份场景。
+
+## 特性
+
+| 特性 | 说明 |
+| --- | --- |
+| 双向同步 | iCloud → 本地，本地 → iCloud |
+| 内容级去重 | 本地 SHA-256 / SHA-1 / MD5；Apple 指纹的常见编码匹配；下载后再用实际字节哈希复核；上传时 iCloud 端重复检测；上传结果歧义恢复 |
+| 选择性与空间保护 | 只上传（不下载）、只下载图片、只下载最近 N 天；下载前检查空间，空间不足时跳过下载但仍上传，不会撑爆磁盘 |
+| 断点安全 | 下载先写临时文件、校验后原子移动；失败自动重试并指数退避 |
+| 断网安全 | 状态保存于 SQLite；网络恢复后从上次位置继续 |
+| 删除墓碑 | 删除不会被自动同步到另一边，也不会被重新上传回来 |
+| 本地登录页 | `igsync web` 在 127.0.0.1 提供一次性密码/2FA 登录页，适合没有终端的手机 |
+| 不丢原图 | 默认下载 `original` 资源；保留原始文件名与扩展名；文件名冲突时自动加后缀 |
+| 预览 | `igsync plan` 显示会下载/上传多少文件、多少字节，不实际传输 |
+| Android 友好 | 自动发现 `/sdcard` 目录；尝试用 `termux-media-scan` 刷新图库索引 |
+| 国区账号 | `--region cn` 使用 `icloud.com.cn` 端点 |
+
+## 快速开始
+
+要求：Python 3.10+；一个可登录 iCloud 网页版的 Apple 账号；账号已开启双重认证。
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install "git+https://github.com/Aaaa5458/icloud-gallery-sync.git"
+
+igsync init --apple-id you@example.com --region cn
+```
+
+`region` 可选 `auto` / `cn` / `global`。中国大陆账号请显式使用 `cn`。`auto` 只是沿用
+环境设置，不会自动识别账号的商店区域；国区账号选错区域时可能出现「登录成功后新进程
+无法复用会话」。在 `igsync web` 页面里也请选择「中国大陆（iCloud.com.cn）」。
+
+然后登录。推荐在手机/电脑浏览器里完成：
+
+```bash
+igsync web
+```
+
+打开它打印的 `http://127.0.0.1:8787/?t=…` 链接，输入 Apple ID 密码和 6 位验证码。
+密码只提交给这个本机进程，不会写入配置、状态库或日志；成功后只保存 Apple 会话 Cookie。
+没有浏览器的环境可以改用 `igsync login`（会要求输入密码和验证码；可加
+`--remember-password` 存入系统密钥环，默认不存）。
+
+先看一眼会做什么，再决定是否真的传输：
+
+```bash
+igsync plan
+```
+
+确认没有问题后执行一次，或常驻运行：
+
+```bash
+igsync sync     # 执行一轮扫描 + 同步后退出
+igsync run      # 常驻：本地每 10 秒扫描，iCloud 每 15 秒拉取变更
+```
+
+常用检查：
+
+```bash
+igsync status
+igsync doctor
+igsync --config /path/to/config.json status
+```
+
+> 首次同步可能会下载/上传大量文件。建议先 `plan`，并给手机充上电、连上 Wi-Fi。
+
+### 空间不够时
+
+`plan` 会显示预计下载体积、剩余空间以及被筛选跳过的资源。可以在初始化时直接限制范围：
+
+```bash
+igsync init --upload-only               # 只上传本机照片，不下载 iCloud 内容
+igsync init --download-since-days 30    # 只下载最近 30 天加入 iCloud 的媒体
+igsync init --skip-videos               # 只下载图片（Live Photo 的动态部分也算视频）
+igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
+```
+
+真正执行下载时，如果待下载总量超过可用空间减去保留空间，引擎会跳过这一轮下载并继续上传，日志会说明原因；释放空间或缩小筛选范围后再次运行即可继续。
+
+## 在 Android 上运行
+
+### DSH Go（手机本机 Ubuntu，推荐给本项目当前用户）
+
+在 DSH Go 的本机 Ubuntu 环境里执行以上安装步骤。`igsync init` 会自动检测到
+`/sdcard`，默认：
+
+- 下载目录：`/sdcard/Pictures/iCloud`
+- 上传目录：`/sdcard/DCIM/Camera`、`/sdcard/DCIM/Screenshots`、`/sdcard/Pictures/Screenshots`（存在的才加入）
+
+本机登录页在手机浏览器打开即可。要让同步在离开聊天界面后继续：
+
+1. 在 DSH Go 设置里打开**后台运行保护**；
+2. 在系统电池设置里允许 DSH Go 后台运行；
+3. 用 `nohup igsync run >> ~/.local/state/igsync/run.log 2>&1 &` 启动常驻进程。
+
+DSH Go 的引擎被系统暂停时，`igsync` 进程也会暂停；恢复后继续，不会丢状态。若需要
+重启手机后自动启动，建议使用 Termux:Boot 或一个常驻主机。详见 [docs/ANDROID.md](docs/ANDROID.md)。
+
+### Termux
+
+Termux 也是可行的（Phase 0 主要验证环境是 DSH Go 的 Ubuntu；Termux 依赖编译可能
+因设备不同而有差异）：
+
+```bash
+pkg install python termux-api
+termux-setup-storage
+python3 -m pip install "git+https://github.com/Aaaa5458/icloud-gallery-sync.git"
+igsync init --apple-id you@example.com --region cn
+igsync web
+igsync run
+```
+
+离开 Termux 前执行 `termux-wake-lock`；重启自动启动可把
+[`contrib/termux-boot.sh`](contrib/termux-boot.sh) 复制到 `~/.termux/boot/igsync.sh`
+并安装 Termux:Boot。`termux-media-scan` 用来让下载的图片进入系统相册索引。
+
+### 相册里看不到下载的文件？
+
+文件已经写入 `/sdcard/Pictures/iCloud`（或你配置的目录），但 Android 的媒体索引是否
+立即收录由系统决定。`termux-media-scan` 会主动触发；DSH Go 的 proot 环境里系统
+`am` 命令可能不可用，此时文件仍在磁盘上，系统扫描/重启后通常会出现。若你需要
+「下载后秒进系统相册」的强保证，请关注后续原生 Android 壳或使用 Termux 的媒体扫描。
+
+## 配置
+
+配置文件默认位于 `~/.config/igsync/config.json`（可用 `--config` 或
+`IGSYNC_CONFIG` 覆盖）。`igsync init` 会写出默认值；也可以手工编辑。
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `apple_id` | 空 | Apple ID 邮箱 |
+| `region` | `auto` | `auto` / `cn` / `global`；国区账号用 `cn` |
+| `mirror_dir` | Android：`/sdcard/Pictures/iCloud`；其他：`~/Pictures/iCloud` | iCloud 照片下载位置 |
+| `upload_dirs` | Android：Camera 与 Screenshots | 要上传的本地目录；会跳过自身、隐藏目录和下载目录 |
+| `cookie_dir` | `~/.config/igsync/cookies` | Apple 会话 Cookie 保存目录（不是配置秘密，但等同登录态） |
+| `state_dir` | `~/.local/state/igsync` | SQLite 状态库和锁文件 |
+| `poll_local_seconds` | `10` | 本地目录扫描间隔 |
+| `poll_remote_seconds` | `15` | iCloud CloudKit 变更拉取间隔 |
+| `settle_seconds` | `10` | 新文件静置多久才上传（防止上传正在写入的文件） |
+| `folder_structure` | `year_month` | `year_month` 下载到 `YYYY/MM/`，或 `none` 平铺 |
+| `download_media_types` | `["image","video"]` | 允许下载的媒体类型；设为 `[]` 表示只上传 |
+| `download_since_days` | `null` | 只下载最近 N 天加入 iCloud 的照片/视频；`null` 为全部 |
+| `min_free_bytes` | `536870912`（512 MiB） | 下载时至少保留的磁盘空间 |
+| `android_media_scan` | `true` | 是否尝试执行 `termux-media-scan` 或 `am` 广播 |
+| `media_scan_command` | `null` | 自定义扫描命令列表；支持 `{file}` 或 `{files}` 占位符 |
+| `max_upload_attempts` | `5` | 单个文件上传失败最大重试次数，之后等文件内容变化才重试 |
+| `log_level` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
+
+## 去重与同步规则
+
+1. **本地扫描**计算大小、mtime、SHA-256、SHA-1、MD5，并在 SQLite 中记录每个路径。
+2. **iCloud 扫描**通过 CloudKit 变更令牌增量拉取新增/变化资产；首次运行会列出全库。
+3. **匹配**：工具会按常见编码匹配 Apple 指纹。实测当前接口返回的指纹是 28 字符（21 字节）
+   的不透明值，无法稳定对应到本地哈希，因此预匹配经常不会命中；这时就先下载到临时目录，
+   再对实际字节做 SHA-256 比对，重复的直接丢弃。
+4. **上传**前先查远端指纹/本地已关联内容；如果 Apple 判定为重复上传，会返回已有资产 ID，
+   工具把它关联到当前本地文件。上传在服务端已成功但响应失败（例如 HTTP 500）时，下一次
+   同步会按「同文件名 + 同大小 + 失败后不久新增」查找并恢复关联，避免重复上传。
+5. **链接表**记录「本地文件 ↔ iCloud 资产/资源」；上传后 iCloud 报告的新资产不会再被
+   当成待下载内容。删除后墓碑仍在，所以不会自动复活。
+6. **Live Photo**：iCloud 的 Live Photo 会下载为对应的主图 + `original_video` 两个文件
+   （保存在同一目录，文件名各按资源扩展名）。目前不会把 Android 的 Motion Photo 转换成
+   Apple Live Photo；Android 动态照片上传后是静态图。普通照片和视频不受影响。
+7. **重复的定义**：按文件字节完全一致。重新压缩、加滤镜、改分辨率的副本会被视为
+   不同内容。预览的下载量可能偏高（指纹未识别时），但实际不会留下重复文件。
+
+### 不做什么
+
+- 不传播删除：本地删除不删 iCloud，iCloud 删除不删本地；避免任何一侧误删。
+- 不同步相册分组、收藏、隐藏、编辑后的版本或共享相簿；只同步主图库原始资源。
+- 不同步 iCloud Drive、备忘录、日历、联系人。
+- 不导出 Apple 的原始编辑历史；需要编辑版本请使用 Apple 照片 App。
+
+## 实时性与中断恢复
+
+Apple 没有给这类工具提供可用的网页推送接口，所以是**准实时**：
+
+- 本地变化：文件静置 `settle_seconds` 后，在下一轮本地扫描（默认 10 秒）被上传；
+- iCloud 变化：每 `poll_remote_seconds`（默认 15 秒）用 CloudKit 变更令牌拉取；
+  没有变化时响应很小；增量刷新用「最近添加」索引代替按 ID 全库扫描，避免新上传资产
+  尚未进入索引时卡住；
+- 下载先写临时文件，大小/哈希通过后再原子移动到目标路径；
+- iCloud 变更游标保存于 SQLite；上传成功但资产尚未索引时，记入 `uploaded_pending`，
+  等 iCloud 返回该资产后再关联；上传返回 5xx 时还会做一次窄范围的歧义恢复；
+- 失焦或断网导致的失败按指数退避重试；
+- `igsync reset-remote` 可强制下次重新列全库（保留本地文件与关联）。
+
+## 隐私与安全
+
+- 不联网上传到本项目作者或任何第三方服务器；数据只在你和 Apple 端点之间流动。
+- 默认不保存 Apple ID 密码；只保存 Apple 网页会话 Cookie（等同于已登录的浏览器会话）。
+  请把 `cookie_dir` 当作敏感目录，不要把它提交到 Git 或发给别人。
+- `igsync web` 只监听 `127.0.0.1`，URL 带随机一次性令牌；页面用完后按 Ctrl+C 结束服务。
+  不要把端口转发到公网。
+- 若需要无人值守重登，可在终端里用 `igsync login --remember-password` 把密码放入系统
+  密钥环（默认关闭）；在 Android 上系统密钥环不一定可用，此时只保留会话 Cookie。
+- 使用第三方逆向的 iCloud 网页接口（通过 [pyicloud](https://github.com/timlaing/pyicloud)）。
+  它可能违反 Apple 的条款，也可能被 Apple 的限制、改版或风控影响。请先备份重要照片，
+  自行评估风险。
+- Apple 高级数据保护（ADP）开启后，需要先在 iPhone 上打开「在网页上访问 iCloud 数据」。
+- 使用安全密钥（FIDO2）的 Apple 账号暂不支持；普通密码 + 6 位验证码可以。
+
+## 已知限制
+
+- 只有 `igsync web` / CLI，没有原生 Android 界面；
+- 后台持续运行依赖 DSH Go 的后台保护、Termux 或一台常开主机；
+- 下载后进系统相册依赖 Android 媒体扫描（见上文）；
+- 只同步根图库，不含共享相簿、iCloud Drive 等；
+- Live Photo 以两个文件保存，不生成 Android Motion Photo；
+- 不传播删除；
+- Apple 当前返回的是不透明指纹，无法可靠地在上传前/下载前按内容预判重复；正确性依赖上传端
+  去重、下载后字节校验和歧义恢复，代价是可能多下载/多上传一点流量；
+- Apple 网页接口是非官方协议，账号可能触发风控/验证，极端情况下接口可能不可用。
+
+## 开发与测试
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -e ".[dev]"
+ruff check src tests
+python -m pytest
+```
+
+测试不需要 Apple 账号和网络：`tests/fake_backend.py` 模拟一个按内容判断重复的 iCloud
+后端，`tests/test_engine.py` 覆盖双向收敛、处理回环、Live Photo、删除墓碑、冲突命名、
+失败重试、变更游标和预览等场景。
+
+## 架构
+
+```mermaid
+flowchart LR
+    subgraph Local["本机 / Android"]
+        Cam["DCIM/Camera 等上传目录"]
+        Mirror["Pictures/iCloud 下载目录"]
+        State["SQLite: 文件、哈希、资产、链接、游标"]
+        Engine["igsync 引擎 (Python)"]
+        UI["igsync web / CLI"]
+        Engine --> State
+        UI --> Engine
+        Engine -->|"扫描/写入"| Cam
+        Engine -->|"下载/原子移动"| Mirror
+    end
+    Engine <-->|"CloudKit 变更拉取 / 上传 / 下载"| Apple["iCloud 照片"]
+```
+
+## 类似项目
+
+- [AClouDroid](https://github.com/CuteCatGYH/AClouDroid) — Android 原生 iCloud 客户端（照片、Drive、备忘录、日历等）。
+- [Skykeep](https://github.com/YashwanthKamireddi/Skykeep) — iCloud 多服务双向同步（Rust + Tauri）。
+- [icloud_photos_downloader](https://github.com/icloud-photos-downloader/icloud_photos_downloader) — 成熟的 iCloud 照片单向下载工具。
+
+## 免责声明
+
+本项目是第三方工具，与 Apple Inc. 没有关联，也未获其认可。Apple、iCloud、iPhone 等是
+Apple Inc. 的商标。请确认你对账号和数据的使用符合适用条款。软件按 MIT 许可提供，不对
+数据丢失或账号风控作任何担保；重要照片请先备份。
+
+## License
+
+[MIT](LICENSE)

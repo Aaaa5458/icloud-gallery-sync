@@ -1,0 +1,728 @@
+"""SQLite state store for the sync engine.
+
+The state is the source of truth for three relationships:
+
+* which local files exist and what their content hashes are;
+* which iCloud assets and resources are known;
+* which local files already represent a remote asset/resource.
+
+Links are deliberately kept when a local file disappears or a remote asset is
+tombstoned. That is what stops a deleted photo from being uploaded again on the
+next scan.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .hashing import FileHashes
+from .models import RemoteAsset, RemoteResource
+
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS local_files (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT NOT NULL UNIQUE,
+    size INTEGER NOT NULL,
+    mtime_ns INTEGER,
+    sha256 TEXT,
+    md5 TEXT,
+    sha1 TEXT,
+    media_type TEXT,
+    state TEXT NOT NULL DEFAULT 'present',
+    origin TEXT,
+    synced_sha256 TEXT,
+    upload_state TEXT,
+    upload_attempts INTEGER NOT NULL DEFAULT 0,
+    next_retry_at TEXT,
+    last_error TEXT,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_local_sha ON local_files(sha256);
+CREATE INDEX IF NOT EXISTS idx_local_synced_sha ON local_files(synced_sha256);
+CREATE INDEX IF NOT EXISTS idx_local_state ON local_files(state);
+
+CREATE TABLE IF NOT EXISTS remote_assets (
+    asset_id TEXT PRIMARY KEY,
+    master_id TEXT,
+    filename TEXT,
+    media_type TEXT,
+    is_live INTEGER NOT NULL DEFAULT 0,
+    size INTEGER,
+    fingerprint TEXT,
+    asset_date TEXT,
+    added_date TEXT,
+    present INTEGER NOT NULL DEFAULT 1,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_remote_master ON remote_assets(master_id);
+CREATE INDEX IF NOT EXISTS idx_remote_present ON remote_assets(present);
+
+CREATE TABLE IF NOT EXISTS remote_resources (
+    asset_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    resource_key TEXT NOT NULL,
+    filename TEXT,
+    size INTEGER,
+    fingerprint TEXT,
+    media_type TEXT,
+    PRIMARY KEY (asset_id, role),
+    FOREIGN KEY (asset_id) REFERENCES remote_assets(asset_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_remote_resource_fp ON remote_resources(fingerprint);
+
+CREATE TABLE IF NOT EXISTS links (
+    local_file_id INTEGER NOT NULL,
+    asset_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    relation TEXT NOT NULL,
+    linked_sha256 TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (local_file_id, asset_id, role),
+    FOREIGN KEY (local_file_id) REFERENCES local_files(id) ON DELETE CASCADE,
+    FOREIGN KEY (asset_id) REFERENCES remote_assets(asset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_links_asset_role ON links(asset_id, role);
+CREATE INDEX IF NOT EXISTS idx_links_local ON links(local_file_id);
+"""
+
+
+@dataclass
+class LocalFile:
+    id: int
+    path: str
+    size: int
+    mtime_ns: int | None
+    sha256: str | None
+    md5: str | None
+    sha1: str | None
+    media_type: str | None
+    state: str
+    origin: str | None
+    synced_sha256: str | None
+    upload_state: str | None
+    upload_attempts: int
+    next_retry_at: str | None
+    last_error: str | None
+    first_seen: str
+    last_seen: str | None
+    updated_at: str
+    hashes: FileHashes | None = None
+
+    def content_hashes(self) -> FileHashes | None:
+        if self.hashes is not None:
+            return self.hashes
+        if self.sha256 and self.md5 and self.sha1:
+            return FileHashes(sha256=self.sha256, md5=self.md5, sha1=self.sha1)
+        return None
+
+
+@dataclass
+class LocalLink:
+    local_file_id: int
+    asset_id: str
+    role: str
+    relation: str
+    linked_sha256: str | None
+    created_at: str
+
+
+@dataclass
+class PendingRemoteResource:
+    asset_id: str
+    role: str
+    resource_key: str
+    filename: str
+    size: int | None
+    fingerprint: str | None
+    media_type: str
+    asset_filename: str
+    asset_media_type: str
+    asset_is_live: bool
+    asset_date: str | None
+    added_date: str | None
+
+
+def _utc_iso(value: datetime | str | None) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).isoformat()
+
+
+class State:
+    def __init__(self, path: str | os.PathLike[str]) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(str(self.path), timeout=30)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute("PRAGMA synchronous=NORMAL")
+        self.conn.execute("PRAGMA foreign_keys=ON")
+        self.conn.executescript(SCHEMA)
+        self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        self.conn.commit()
+
+    def close(self) -> None:
+        try:
+            self.conn.commit()
+        finally:
+            self.conn.close()
+
+    def __enter__(self) -> State:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    # ---- metadata -----------------------------------------------------
+    def meta_get(self, key: str, default: str | None = None) -> str | None:
+        row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return default if row is None else row["value"]
+
+    def meta_set(self, key: str, value: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO meta(key, value) VALUES(?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, value),
+            )
+
+    def meta_unset(self, key: str) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+
+    # ---- local files --------------------------------------------------
+    @staticmethod
+    def _local_from_row(row: sqlite3.Row) -> LocalFile:
+        hashes = None
+        if row["sha256"] and row["md5"] and row["sha1"]:
+            hashes = FileHashes(row["sha256"], row["md5"], row["sha1"])
+        return LocalFile(
+            id=row["id"],
+            path=row["path"],
+            size=row["size"],
+            mtime_ns=row["mtime_ns"],
+            sha256=row["sha256"],
+            md5=row["md5"],
+            sha1=row["sha1"],
+            media_type=row["media_type"],
+            state=row["state"],
+            origin=row["origin"],
+            synced_sha256=row["synced_sha256"],
+            upload_state=row["upload_state"],
+            upload_attempts=row["upload_attempts"],
+            next_retry_at=row["next_retry_at"],
+            last_error=row["last_error"],
+            first_seen=row["first_seen"],
+            last_seen=row["last_seen"],
+            updated_at=row["updated_at"],
+            hashes=hashes,
+        )
+
+    def get_local(self, local_id: int) -> LocalFile | None:
+        row = self.conn.execute("SELECT * FROM local_files WHERE id = ?", (local_id,)).fetchone()
+        return None if row is None else self._local_from_row(row)
+
+    def get_local_by_path(self, path: str) -> LocalFile | None:
+        row = self.conn.execute(
+            "SELECT * FROM local_files WHERE path = ?", (str(path),)
+        ).fetchone()
+        return None if row is None else self._local_from_row(row)
+
+    def insert_local(
+        self,
+        *,
+        path: str,
+        size: int,
+        mtime_ns: int | None,
+        hashes: FileHashes,
+        media_type: str | None,
+        origin: str,
+        now: str,
+    ) -> int:
+        with self.conn:
+            cursor = self.conn.execute(
+                """
+                INSERT INTO local_files
+                    (path, size, mtime_ns, sha256, md5, sha1, media_type, state, origin,
+                     first_seen, last_seen, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'present', ?, ?, ?, ?)
+                """,
+                (
+                    str(path),
+                    size,
+                    mtime_ns,
+                    hashes.sha256,
+                    hashes.md5,
+                    hashes.sha1,
+                    media_type,
+                    origin,
+                    now,
+                    now,
+                    now,
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def update_local_content(
+        self,
+        local_id: int,
+        *,
+        size: int,
+        mtime_ns: int | None,
+        hashes: FileHashes,
+        media_type: str | None,
+        now: str,
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                UPDATE local_files SET
+                    size = ?, mtime_ns = ?, sha256 = ?, md5 = ?, sha1 = ?,
+                    media_type = ?, state = 'present', origin = COALESCE(origin, 'discovered'),
+                    last_seen = ?, updated_at = ?,
+                    upload_state = NULL, upload_attempts = 0,
+                    next_retry_at = NULL, last_error = NULL
+                WHERE id = ?
+                """,
+                (
+                    size,
+                    mtime_ns,
+                    hashes.sha256,
+                    hashes.md5,
+                    hashes.sha1,
+                    media_type,
+                    now,
+                    now,
+                    local_id,
+                ),
+            )
+
+    def touch_local(self, local_id: int, now: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                "UPDATE local_files SET last_seen = ?, updated_at = ? WHERE id = ?",
+                (now, now, local_id),
+            )
+
+    def mark_local_present(self, local_id: int, now: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                UPDATE local_files SET state = 'present', last_seen = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (now, now, local_id),
+            )
+
+    def mark_local_missing(self, local_id: int, now: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                UPDATE local_files SET state = 'missing', updated_at = ?
+                WHERE id = ?
+                """,
+                (now, local_id),
+            )
+
+    def set_local_synced(self, local_id: int, sha256: str, now: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                UPDATE local_files SET
+                    synced_sha256 = ?, upload_state = NULL, upload_attempts = 0,
+                    next_retry_at = NULL, last_error = NULL, updated_at = ?
+                WHERE id = ?
+                """,
+                (sha256, now, local_id),
+            )
+
+    def mark_upload_pending(self, local_id: int, sha256: str, now: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                UPDATE local_files SET
+                    synced_sha256 = ?, upload_state = 'uploaded_pending',
+                    upload_attempts = 0, next_retry_at = NULL, last_error = NULL,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (sha256, now, local_id),
+            )
+
+    def record_upload_failure(
+        self, local_id: int, *, error: str, now: str, retry_at: str | None
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                UPDATE local_files SET
+                    upload_state = 'failed',
+                    upload_attempts = upload_attempts + 1,
+                    last_error = ?, next_retry_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (error[:2000], retry_at, now, local_id),
+            )
+
+    def list_present_local(self) -> list[LocalFile]:
+        rows = self.conn.execute(
+            "SELECT * FROM local_files WHERE state = 'present' ORDER BY path"
+        ).fetchall()
+        return [self._local_from_row(row) for row in rows]
+
+    def list_unsynced_local(self) -> list[LocalFile]:
+        rows = self.conn.execute(
+            """
+            SELECT * FROM local_files
+            WHERE state = 'present'
+              AND sha256 IS NOT NULL
+              AND (synced_sha256 IS NULL OR synced_sha256 != sha256)
+            ORDER BY path
+            """
+        ).fetchall()
+        return [self._local_from_row(row) for row in rows]
+
+    def find_local_by_sha(
+        self, sha256: str, *, exclude_id: int | None = None
+    ) -> list[LocalFile]:
+        if exclude_id is None:
+            rows = self.conn.execute(
+                "SELECT * FROM local_files WHERE sha256 = ? AND state = 'present'",
+                (sha256,),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                """
+                SELECT * FROM local_files
+                WHERE sha256 = ? AND state = 'present' AND id != ?
+                """,
+                (sha256, exclude_id),
+            ).fetchall()
+        return [self._local_from_row(row) for row in rows]
+
+    def find_synced_local_by_sha(
+        self, sha256: str, *, exclude_id: int | None = None
+    ) -> list[LocalFile]:
+        if exclude_id is None:
+            rows = self.conn.execute(
+                """
+                SELECT * FROM local_files
+                WHERE sha256 = ? AND synced_sha256 = ? AND state = 'present'
+                ORDER BY id
+                """,
+                (sha256, sha256),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                """
+                SELECT * FROM local_files
+                WHERE sha256 = ? AND synced_sha256 = ? AND state = 'present' AND id != ?
+                ORDER BY id
+                """,
+                (sha256, sha256, exclude_id),
+            ).fetchall()
+        return [self._local_from_row(row) for row in rows]
+
+    # ---- remote assets/resources ---------------------------------------
+    @staticmethod
+    def _remote_from_row(row: sqlite3.Row, resources: Iterable[RemoteResource]) -> RemoteAsset:
+        return RemoteAsset(
+            asset_id=row["asset_id"],
+            master_id=row["master_id"],
+            filename=row["filename"] or "",
+            media_type=row["media_type"] or "image",
+            is_live_photo=bool(row["is_live"]),
+            size=row["size"],
+            asset_date=row["asset_date"],
+            added_date=row["added_date"],
+            fingerprint=row["fingerprint"],
+            resources={resource.role: resource for resource in resources},
+            present=bool(row["present"]),
+        )
+
+    def upsert_remote(self, asset: RemoteAsset, now: str) -> None:
+        primary_fingerprint = asset.fingerprint
+        if not primary_fingerprint and "primary" in asset.resources:
+            primary_fingerprint = asset.resources["primary"].fingerprint
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO remote_assets
+                    (asset_id, master_id, filename, media_type, is_live, size,
+                     fingerprint, asset_date, added_date, present, first_seen, last_seen)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT(asset_id) DO UPDATE SET
+                    master_id = COALESCE(excluded.master_id, remote_assets.master_id),
+                    filename = COALESCE(NULLIF(excluded.filename, ''), remote_assets.filename),
+                    media_type = COALESCE(NULLIF(excluded.media_type, ''), remote_assets.media_type),
+                    is_live = excluded.is_live,
+                    size = COALESCE(excluded.size, remote_assets.size),
+                    fingerprint = COALESCE(excluded.fingerprint, remote_assets.fingerprint),
+                    asset_date = COALESCE(excluded.asset_date, remote_assets.asset_date),
+                    added_date = COALESCE(excluded.added_date, remote_assets.added_date),
+                    present = 1,
+                    last_seen = excluded.last_seen
+                """,
+                (
+                    asset.asset_id,
+                    asset.master_id,
+                    asset.filename,
+                    asset.media_type,
+                    int(asset.is_live_photo),
+                    asset.size,
+                    primary_fingerprint,
+                    _utc_iso(asset.asset_date),
+                    _utc_iso(asset.added_date),
+                    now,
+                    now,
+                ),
+            )
+            if asset.resources:
+                self.conn.execute(
+                    "DELETE FROM remote_resources WHERE asset_id = ?", (asset.asset_id,)
+                )
+                for resource in asset.resources.values():
+                    self.conn.execute(
+                        """
+                        INSERT INTO remote_resources
+                            (asset_id, role, resource_key, filename, size, fingerprint, media_type)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            asset.asset_id,
+                            resource.role,
+                            resource.key,
+                            resource.filename,
+                            resource.size,
+                            resource.fingerprint,
+                            resource.media_type,
+                        ),
+                    )
+
+    def _resources_for_asset(self, asset_id: str) -> list[RemoteResource]:
+        rows = self.conn.execute(
+            "SELECT * FROM remote_resources WHERE asset_id = ? ORDER BY role",
+            (asset_id,),
+        ).fetchall()
+        return [
+            RemoteResource(
+                role=row["role"],
+                key=row["resource_key"],
+                filename=row["filename"] or "",
+                size=row["size"],
+                fingerprint=row["fingerprint"],
+                media_type=row["media_type"] or "image",
+            )
+            for row in rows
+        ]
+
+    def get_remote_asset(self, asset_id: str) -> RemoteAsset | None:
+        row = self.conn.execute(
+            "SELECT * FROM remote_assets WHERE asset_id = ?", (asset_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return self._remote_from_row(row, self._resources_for_asset(asset_id))
+
+    def remote_assets_by_filename_size(
+        self, filename: str, size: int
+    ) -> list[RemoteAsset]:
+        """Candidates for recovering an upload whose outcome was ambiguous."""
+
+        rows = self.conn.execute(
+            """
+            SELECT * FROM remote_assets
+            WHERE present = 1 AND filename = ? AND size = ?
+            ORDER BY added_date, asset_id
+            """,
+            (filename, size),
+        ).fetchall()
+        return [
+            self._remote_from_row(row, self._resources_for_asset(row["asset_id"]))
+            for row in rows
+        ]
+
+    def mark_remote_missing(self, asset_id: str, now: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                "UPDATE remote_assets SET present = 0, last_seen = ? WHERE asset_id = ?",
+                (now, asset_id),
+            )
+
+    def mark_remote_missing_by_record(self, record_name: str, now: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                UPDATE remote_assets SET present = 0, last_seen = ?
+                WHERE asset_id = ? OR master_id = ?
+                """,
+                (now, record_name, record_name),
+            )
+
+    def all_remote_resource_fingerprints(self) -> list[tuple[str, str, str]]:
+        rows = self.conn.execute(
+            """
+            SELECT rr.asset_id, rr.role, rr.fingerprint
+            FROM remote_resources rr
+            JOIN remote_assets ra ON ra.asset_id = rr.asset_id
+            WHERE ra.present = 1 AND rr.fingerprint IS NOT NULL AND rr.fingerprint != ''
+            ORDER BY rr.asset_id, rr.role
+            """
+        ).fetchall()
+        return [(row["asset_id"], row["role"], row["fingerprint"]) for row in rows]
+
+    def pending_remote_resources(self) -> list[PendingRemoteResource]:
+        rows = self.conn.execute(
+            """
+            SELECT rr.asset_id, rr.role, rr.resource_key, rr.filename, rr.size,
+                   rr.fingerprint, rr.media_type,
+                   ra.filename AS asset_filename, ra.media_type AS asset_media_type,
+                   ra.is_live AS asset_is_live, ra.asset_date, ra.added_date
+            FROM remote_assets ra
+            JOIN remote_resources rr ON rr.asset_id = ra.asset_id
+            LEFT JOIN links l ON l.asset_id = rr.asset_id AND l.role = rr.role
+            WHERE ra.present = 1 AND l.local_file_id IS NULL
+            ORDER BY COALESCE(ra.added_date, ra.asset_date, '') DESC,
+                     CASE rr.role WHEN 'primary' THEN 0 ELSE 1 END,
+                     rr.asset_id
+            """
+        ).fetchall()
+        return [
+            PendingRemoteResource(
+                asset_id=row["asset_id"],
+                role=row["role"],
+                resource_key=row["resource_key"],
+                filename=row["filename"] or "",
+                size=row["size"],
+                fingerprint=row["fingerprint"],
+                media_type=row["media_type"] or "image",
+                asset_filename=row["asset_filename"] or "",
+                asset_media_type=row["asset_media_type"] or "image",
+                asset_is_live=bool(row["asset_is_live"]),
+                asset_date=row["asset_date"],
+                added_date=row["added_date"],
+            )
+            for row in rows
+        ]
+
+    # ---- links ---------------------------------------------------------
+    def add_link(
+        self,
+        local_file_id: int,
+        asset_id: str,
+        role: str,
+        relation: str,
+        linked_sha256: str | None,
+        now: str,
+    ) -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO links
+                    (local_file_id, asset_id, role, relation, linked_sha256, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(local_file_id, asset_id, role) DO UPDATE SET
+                    relation = excluded.relation,
+                    linked_sha256 = excluded.linked_sha256
+                """,
+                (local_file_id, asset_id, role, relation, linked_sha256, now),
+            )
+
+    def has_link(self, asset_id: str, role: str) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM links WHERE asset_id = ? AND role = ? LIMIT 1",
+            (asset_id, role),
+        ).fetchone()
+        return row is not None
+
+    def links_for_local(self, local_file_id: int) -> list[LocalLink]:
+        rows = self.conn.execute(
+            "SELECT * FROM links WHERE local_file_id = ? ORDER BY asset_id, role",
+            (local_file_id,),
+        ).fetchall()
+        return [
+            LocalLink(
+                local_file_id=row["local_file_id"],
+                asset_id=row["asset_id"],
+                role=row["role"],
+                relation=row["relation"],
+                linked_sha256=row["linked_sha256"],
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
+
+    def links_for_asset(self, asset_id: str) -> list[LocalLink]:
+        rows = self.conn.execute(
+            "SELECT * FROM links WHERE asset_id = ? ORDER BY role, local_file_id",
+            (asset_id,),
+        ).fetchall()
+        return [
+            LocalLink(
+                local_file_id=row["local_file_id"],
+                asset_id=row["asset_id"],
+                role=row["role"],
+                relation=row["relation"],
+                linked_sha256=row["linked_sha256"],
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
+
+    # ---- reporting -------------------------------------------------------
+    def counts(self) -> dict[str, int]:
+        queries = {
+            "local_present": "SELECT COUNT(*) FROM local_files WHERE state = 'present'",
+            "local_missing": "SELECT COUNT(*) FROM local_files WHERE state = 'missing'",
+            "local_synced": (
+                "SELECT COUNT(*) FROM local_files WHERE state = 'present' "
+                "AND sha256 IS NOT NULL AND sha256 = synced_sha256"
+            ),
+            "local_pending_upload": (
+                "SELECT COUNT(*) FROM local_files WHERE state = 'present' "
+                "AND sha256 IS NOT NULL "
+                "AND (synced_sha256 IS NULL OR synced_sha256 != sha256)"
+            ),
+            "remote_present": "SELECT COUNT(*) FROM remote_assets WHERE present = 1",
+            "remote_missing": "SELECT COUNT(*) FROM remote_assets WHERE present = 0",
+            "remote_resources": (
+                "SELECT COUNT(*) FROM remote_resources rr JOIN remote_assets ra "
+                "ON ra.asset_id = rr.asset_id WHERE ra.present = 1"
+            ),
+            "links": "SELECT COUNT(*) FROM links",
+        }
+        return {name: int(self.conn.execute(sql).fetchone()[0]) for name, sql in queries.items()}
+
+    def set_upload_state_meta(self, **values: str) -> None:
+        """Convenience for recording last-run timestamps from the engine."""
+
+        for key, value in values.items():
+            self.meta_set(key, value)
+
+
+def dump_meta(state: State) -> dict[str, str | None]:
+    """Small helper used by `status` and tests."""
+
+    rows = state.conn.execute("SELECT key, value FROM meta").fetchall()
+    return {row["key"]: row["value"] for row in rows}

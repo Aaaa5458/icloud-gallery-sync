@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+from collections import OrderedDict
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from igsync.config import Config
+from igsync.pyicloud_backend import PyiCloudBackend
+
+
+@dataclass
+class _Resource:
+    key: str
+    filename: str
+    url: str | None
+    size: int
+    checksum: str | None
+
+
+@dataclass
+class _Event:
+    kind: str
+    record_name: str
+    record_type: str | None = None
+    deleted: bool = False
+
+
+class _Photo:
+    def __init__(self, asset_id="CPLAsset-1", live=False):
+        self.id = asset_id
+        self.master_id = "CPLMaster-1"
+        self.filename = "IMG_0001.HEIC"
+        self.item_type = "image"
+        self.is_live_photo = live
+        self.size = 11
+        self.asset_date = datetime(2024, 5, 6, tzinfo=timezone.utc)
+        self.added_date = datetime(2024, 5, 7, tzinfo=timezone.utc)
+        self.resources = {
+            "original": _Resource("original", "IMG_0001.HEIC", "https://example/orig", 11, "fp1"),
+            "medium": _Resource("medium", "IMG_0001.jpeg", "https://example/med", 5, "fp2"),
+        }
+        if live:
+            self.resources["original_video"] = _Resource(
+                "original_video", "IMG_0001.MOV", "https://example/video", 6, "fpv"
+            )
+        self.downloaded_version = None
+
+    def download(self, version="original"):
+        self.downloaded_version = version
+        return b"from-memory"
+
+
+class _Album:
+    def __init__(self, photos):
+        self.photos = photos
+
+    def __iter__(self):
+        return iter(self.photos.items)
+
+    def get(self, asset_id):
+        return self.photos.by_id.get(asset_id)
+
+
+class _Client:
+    def download_asset_stream(self, url, chunk_size=65536):
+        yield b"stream-"
+        yield b"bytes"
+
+
+class _Photos:
+    def __init__(self, photos=None, events=None):
+        self.items = photos or []
+        self.by_id = {photo.id: photo for photo in self.items}
+        self.events = events or []
+        self.cursor = "cursor-after"
+        self.upload_calls = []
+        self.upload_photo = self.items[0] if self.items else None
+        self.upload_result = self.upload_photo
+        self.private_client = _Client()
+
+    @property
+    def all(self):
+        return _Album(self)
+
+    def sync_cursor(self):
+        return self.cursor
+
+    def iter_changes(self, since=None):
+        return iter(self.events)
+
+    def upload(self, path):
+        self.upload_calls.append(path)
+        return self.upload_result
+
+
+def _backend(photos):
+    backend = object.__new__(PyiCloudBackend)
+    backend.config = Config.defaults()
+    backend._api = object()
+    backend._photos = photos
+    backend._album = None
+    backend._photo_cache = OrderedDict()
+    return backend
+
+
+def test_convert_live_photo_resources():
+    photo = _Photo(live=True)
+    backend = _backend(_Photos([photo]))
+    asset = backend._convert_photo(photo)
+    assert asset.asset_id == "CPLAsset-1"
+    assert asset.is_live_photo
+    assert set(asset.resources) == {"primary", "video"}
+    assert asset.resources["primary"].key == "original"
+    assert asset.resources["primary"].fingerprint == "fp1"
+    assert asset.resources["video"].key == "original_video"
+    assert asset.resources["video"].media_type == "video"
+
+
+def test_backend_upload_uses_service_upload(tmp_path):
+    photo = _Photo()
+    photos = _Photos([photo])
+    backend = _backend(photos)
+    path = tmp_path / "x.HEIC"
+    path.write_bytes(b"x")
+    result = backend.upload(str(path))
+    assert photos.upload_calls == [str(path)]
+    assert result.asset_id == "CPLAsset-1"
+    assert result.asset is not None
+
+
+def test_backend_changes_parses_record_types():
+    photos = _Photos(
+        events=[
+            _Event("updated", "CPLAsset-a", "CPLAsset"),
+            _Event("updated", "CPLMaster-a", "CPLMaster"),
+            _Event("deleted", "CPLAsset-old", None, True),
+            _Event("updated", "CPLAlbum-x", "CPLAlbum"),
+        ]
+    )
+    backend = _backend(photos)
+    batch = backend.changes("cursor-before")
+    assert batch.changed_assets == ["CPLAsset-a"]
+    assert batch.master_changes == ["CPLMaster-a"]
+    assert batch.deleted_records == ["CPLAsset-old"]
+    assert batch.cursor == "cursor-after"
+
+
+def test_backend_download_streams(tmp_path):
+    photo = _Photo()
+    backend = _backend(_Photos([photo]))
+    destination = tmp_path / "download.part"
+    backend.download(photo.id, "original", destination)
+    assert destination.read_bytes() == b"stream-bytes"
+    assert photo.downloaded_version is None
+
+
+def test_backend_download_falls_back_to_photo_download(tmp_path):
+    photo = _Photo()
+    photos = _Photos([photo])
+    photos.private_client = None
+    backend = _backend(photos)
+    destination = tmp_path / "download.part"
+    backend.download(photo.id, "original", destination)
+    assert destination.read_bytes() == b"from-memory"
+    assert photo.downloaded_version == "original"

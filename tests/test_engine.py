@@ -1,0 +1,357 @@
+from __future__ import annotations
+
+import os
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+from conftest import MutableClock, make_harness, write_file
+from fake_backend import FakeBackend
+
+
+def test_remote_download_is_idempotent(tmp_path):
+    backend = FakeBackend()
+    backend.add_remote(b"first-photo", "IMG_0001.JPG")
+    with make_harness(tmp_path, backend) as h:
+        first = h.engine.sync_once()
+        assert first.downloaded == 1
+        assert (h.mirror / "IMG_0001.JPG").read_bytes() == b"first-photo"
+        assert h.state.counts()["remote_present"] == 1
+        assert h.state.counts()["local_synced"] == 1
+        assert h.state.counts()["links"] == 1
+
+        second = h.engine.sync_once()
+        assert second.downloaded == 0
+        assert second.uploaded == 0
+        assert len(backend.download_calls) == 1
+        assert backend.upload_calls == []
+
+
+def test_local_upload_and_echo_do_not_duplicate(tmp_path):
+    backend = FakeBackend()
+    with make_harness(tmp_path, backend) as h:
+        write_file(h.upload / "A.JPG", b"local-photo")
+        first = h.engine.sync_once()
+        assert first.uploaded == 1
+        assert len(backend.present) == 1
+        assert len(h.state.links_for_asset(next(iter(backend.present)))) == 1
+
+        second = h.engine.sync_once()
+        assert second.uploaded == 0
+        assert second.downloaded == 0
+        assert backend.download_calls == []
+        assert not list(h.mirror.glob("*.JPG"))
+
+        third = h.engine.sync_once()
+        assert third.uploaded == 0
+        assert third.downloaded == 0
+        assert len(backend.upload_calls) == 1
+
+
+@pytest.mark.parametrize("mode", ["sha256", "sha256-base64", "opaque"])
+def test_existing_content_on_both_sides_is_not_duplicated(tmp_path, mode):
+    backend = FakeBackend()
+    data = b"same-photo-bytes"
+    backend.add_remote(data, "IMG_0002.JPG", fingerprint_mode=mode)
+    with make_harness(tmp_path, backend) as h:
+        local = write_file(h.upload / "Same.JPG", data)
+        stats = h.engine.sync_once()
+        assert stats.uploaded == 0
+        assert stats.downloaded == 0
+        assert backend.upload_calls == []
+        assert not (h.mirror / "IMG_0002.JPG").exists()
+        assert local.exists()
+        assert h.state.counts()["local_synced"] == 1
+        assert h.state.counts()["links"] == 1
+        if mode == "opaque":
+            # We had to fetch the bytes to learn they were already present.
+            assert backend.download_calls
+        else:
+            assert backend.download_calls == []
+
+
+def test_live_photo_downloads_both_resources(tmp_path):
+    backend = FakeBackend()
+    backend.add_remote(b"still", "IMG_0003.HEIC", live_video=b"motion")
+    with make_harness(tmp_path, backend) as h:
+        stats = h.engine.sync_once()
+        assert stats.downloaded == 2
+        assert (h.mirror / "IMG_0003.HEIC").read_bytes() == b"still"
+        assert (h.mirror / "IMG_0003.MOV").read_bytes() == b"motion"
+        assert h.state.counts()["remote_resources"] == 2
+        assert h.state.counts()["links"] == 2
+        second = h.engine.sync_once()
+        assert second.downloaded == 0
+        assert len(backend.download_calls) == 2
+
+
+def test_remote_delete_does_not_delete_local_or_resurrect(tmp_path):
+    backend = FakeBackend()
+    asset = backend.add_remote(b"to-delete", "IMG_0004.JPG")
+    with make_harness(tmp_path, backend) as h:
+        h.engine.sync_once()
+        local_copy = h.mirror / "IMG_0004.JPG"
+        assert local_copy.exists()
+        backend.delete_remote(asset.asset_id)
+        stats = h.engine.sync_once()
+        assert stats.remote_deleted >= 1
+        assert local_copy.exists()
+        assert h.state.counts()["remote_missing"] == 1
+        third = h.engine.sync_once()
+        assert third.uploaded == 0
+        assert len(backend.upload_calls) == 0
+        assert local_copy.exists()
+
+
+def test_local_delete_after_upload_does_not_redownload(tmp_path):
+    backend = FakeBackend()
+    with make_harness(tmp_path, backend) as h:
+        local = write_file(h.upload / "B.JPG", b"camera-roll")
+        h.engine.sync_once()
+        local.unlink()
+        h.engine.sync_once()
+        assert not local.exists()
+        assert not (h.mirror / "B.JPG").exists()
+        assert h.state.counts()["local_missing"] == 1
+        h.engine.sync_once()
+        assert not list(h.mirror.glob("*.JPG"))
+        assert len(backend.upload_calls) == 1
+
+
+def test_changed_local_file_uploads_new_version(tmp_path):
+    backend = FakeBackend()
+    with make_harness(tmp_path, backend) as h:
+        local = write_file(h.upload / "C.JPG", b"version-one")
+        h.engine.sync_once()
+        write_file(local, b"version-two-longer")
+        now_ns = time.time_ns()
+        os.utime(local, ns=(now_ns, now_ns))
+        h.engine.sync_once()
+        h.engine.sync_once()
+        assert len(backend.present) == 2
+        assert backend.download_calls == []
+        assert h.state.counts()["local_synced"] == 1
+
+
+def test_filename_collision_creates_unique_file(tmp_path):
+    backend = FakeBackend()
+    backend.add_remote(b"one", "SAME.JPG")
+    backend.add_remote(b"two", "SAME.JPG")
+    with make_harness(tmp_path, backend) as h:
+        stats = h.engine.sync_once()
+        assert stats.downloaded == 2
+        names = sorted(path.name for path in h.mirror.glob("SAME*.JPG"))
+        assert names == ["SAME (2).JPG", "SAME.JPG"]
+        assert {path.read_bytes() for path in h.mirror.glob("SAME*.JPG")} == {b"one", b"two"}
+
+
+def test_two_identical_local_files_upload_once(tmp_path):
+    backend = FakeBackend()
+    with make_harness(tmp_path, backend) as h:
+        write_file(h.upload / "one.JPG", b"identical")
+        write_file(h.upload / "two.JPG", b"identical")
+        stats = h.engine.sync_once()
+        assert stats.uploaded == 1
+        assert stats.matched == 1
+        assert len(backend.present) == 1
+        assert len(backend.upload_calls) == 1
+        assert h.state.counts()["local_synced"] == 2
+
+
+def test_upload_failure_is_retried_after_backoff(tmp_path):
+    backend = FakeBackend()
+    backend.fail_uploads = 1
+    clock = MutableClock()
+    with make_harness(tmp_path, backend, clock=clock, max_upload_attempts=3) as h:
+        write_file(h.upload / "D.JPG", b"retry-me")
+        clock.advance(1)
+        first = h.engine.sync_once()
+        assert first.errors == 1
+        assert first.uploaded == 0
+        assert not backend.present
+        assert h.state.list_present_local()[0].upload_attempts == 1
+        clock.advance(31)
+        second = h.engine.sync_once()
+        assert second.uploaded == 1
+        assert len(backend.present) == 1
+
+
+def test_download_failure_is_retried(tmp_path):
+    backend = FakeBackend()
+    asset = backend.add_remote(b"later", "E.JPG")
+    backend.fail_downloads.add((asset.asset_id, "original"))
+    with make_harness(tmp_path, backend) as h:
+        first = h.engine.sync_once()
+        assert first.errors == 1
+        assert not (h.mirror / "E.JPG").exists()
+        backend.fail_downloads.clear()
+        second = h.engine.sync_once()
+        assert second.downloaded == 1
+        assert (h.mirror / "E.JPG").read_bytes() == b"later"
+
+
+def test_year_month_folder_and_media_scanner(tmp_path):
+    backend = FakeBackend()
+    backend.add_remote(
+        b"dated",
+        "F.JPG",
+        asset_date=datetime(2024, 5, 6, tzinfo=timezone.utc),
+    )
+    scanned: list[Path] = []
+    with make_harness(
+        tmp_path,
+        backend,
+        folder_structure="year_month",
+        media_scanner=lambda paths: scanned.extend(paths),
+    ) as h:
+        stats = h.engine.sync_once()
+        target = h.mirror / "2024" / "05" / "F.JPG"
+        assert stats.downloaded == 1
+        assert target.read_bytes() == b"dated"
+        assert scanned == [target]
+
+
+def test_scan_skips_hidden_tmp_and_unsupported_files(tmp_path):
+    backend = FakeBackend()
+    with make_harness(tmp_path, backend) as h:
+        write_file(h.upload / ".hidden.jpg", b"x")
+        write_file(h.upload / "photo.tmp", b"x")
+        write_file(h.upload / "notes.txt", b"x")
+        write_file(h.upload / "image.webp", b"x")
+        write_file(h.upload / "ok.jpg", b"ok")
+        stats = h.engine.sync_once()
+        assert stats.uploaded == 1
+        assert stats.scanned_local == 1
+        assert [path.name for path in h.upload.iterdir() if path.is_file()] != []
+
+
+def test_settle_seconds_delays_new_file(tmp_path):
+    backend = FakeBackend()
+    clock = MutableClock()
+    with make_harness(tmp_path, backend, clock=clock, settle_seconds=60) as h:
+        local = write_file(h.upload / "new.jpg", b"new")
+        now_ns = int(clock.value * 1_000_000_000)
+        os.utime(local, ns=(now_ns, now_ns))
+        first = h.engine.sync_once()
+        assert first.uploaded == 0
+        clock.advance(61)
+        second = h.engine.sync_once()
+        assert second.uploaded == 1
+        assert len(backend.present) == 1
+
+
+def test_plan_reports_pending_work_without_transfer(tmp_path):
+    backend = FakeBackend()
+    backend.add_remote(b"shared-bytes", "shared.JPG")
+    backend.add_remote(b"remote-only", "remote.JPG")
+    with make_harness(tmp_path, backend) as h:
+        write_file(h.upload / "local-shared.JPG", b"shared-bytes")
+        write_file(h.upload / "local-only.JPG", b"local-only")
+        plan = h.engine.plan_once()
+        assert plan.remote_downloads == 1
+        assert plan.local_uploads == 1
+        assert plan.already_local == 1
+        assert plan.already_remote == 1
+        assert backend.download_calls == []
+        assert backend.upload_calls == []
+        assert not any(h.mirror.rglob("*"))
+        assert h.state.counts()["links"] == 0
+
+        stats = h.engine.sync_once()
+        assert stats.uploaded == 1
+        assert stats.downloaded == 1
+        assert (h.mirror / "remote.JPG").read_bytes() == b"remote-only"
+        assert len(backend.present) == 3
+
+
+def test_download_filters_by_media_type_and_age(tmp_path):
+    backend = FakeBackend()
+    now = datetime.now(timezone.utc)
+    backend.add_remote(
+        b"recent-image", "recent.JPG", added_date=now, asset_date=now
+    )
+    backend.add_remote(
+        b"recent-video", "recent.MP4", added_date=now, asset_date=now
+    )
+    backend.add_remote(
+        b"old-image", "old.JPG",
+        added_date=now.replace(year=2020),
+        asset_date=now.replace(year=2020),
+    )
+    backend.add_remote(
+        b"old-video", "old.MP4",
+        added_date=now.replace(year=2020),
+        asset_date=now.replace(year=2020),
+    )
+    with make_harness(
+        tmp_path,
+        backend,
+        download_media_types=["image"],
+        download_since_days=30,
+    ) as h:
+        stats = h.engine.sync_once()
+        assert stats.downloaded == 1
+        assert (h.mirror / "recent.JPG").read_bytes() == b"recent-image"
+        assert not list(h.mirror.glob("*.MP4"))
+        assert not (h.mirror / "old.JPG").exists()
+
+
+def test_capacity_guard_skips_downloads_but_still_uploads(tmp_path):
+    backend = FakeBackend()
+    backend.add_remote(b"cloud-only", "cloud.JPG")
+    with make_harness(tmp_path, backend, min_free_bytes=10**30) as h:
+        write_file(h.upload / "local.JPG", b"local-only")
+        stats = h.engine.sync_once()
+        assert stats.downloaded == 0
+        assert stats.deferred_downloads >= 1
+        assert stats.uploaded == 1
+        assert not (h.mirror / "cloud.JPG").exists()
+        assert len(backend.present) == 2
+
+
+def test_plan_reports_download_filters(tmp_path):
+    backend = FakeBackend()
+    now = datetime.now(timezone.utc)
+    backend.add_remote(b"kept", "kept.JPG", added_date=now, asset_date=now)
+    backend.add_remote(
+        b"dropped", "dropped.MP4", added_date=now, asset_date=now
+    )
+    with make_harness(
+        tmp_path, backend, download_media_types=["image"], download_since_days=30
+    ) as h:
+        plan = h.engine.plan_once()
+        assert plan.remote_downloads == 1
+        assert plan.filtered_out == 1
+
+
+def test_incremental_refresh_uses_recent_listing(tmp_path):
+    backend = FakeBackend()
+    with make_harness(tmp_path, backend) as h:
+        h.engine.sync_once()
+        backend.add_remote(b"new-photo", "new.JPG")
+        before = backend.get_asset_calls
+        stats = h.engine.sync_once()
+        assert stats.downloaded == 1
+        assert backend.recent_calls >= 1
+        assert backend.get_asset_calls == before
+
+
+def test_ambiguous_upload_is_recovered_without_reupload(tmp_path):
+    backend = FakeBackend()
+    backend.upload_creates_then_fails = 1
+    backend.upload_fingerprint_mode = "opaque"
+    with make_harness(tmp_path, backend, download_media_types=[]) as h:
+        local = write_file(h.upload / "amb.JPG", b"ambiguous-bytes")
+        first = h.engine.sync_once()
+        assert first.errors == 1
+        assert len(backend.present) == 1
+        assert backend.upload_calls == [str(local)]
+        assert h.state.counts()["links"] == 0
+
+        second = h.engine.sync_once()
+        assert second.uploaded == 0
+        assert backend.upload_calls == [str(local)]
+        assert len(backend.present) == 1
+        assert h.state.counts()["links"] == 1
+        assert h.state.counts()["local_synced"] == 1

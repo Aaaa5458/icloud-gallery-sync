@@ -1,0 +1,234 @@
+"""Configuration loading and Android-friendly defaults."""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import tempfile
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+from .errors import SyncError
+
+
+class ConfigError(SyncError):
+    """The configuration file is missing required or valid values."""
+
+
+CONFIG_VERSION = 1
+
+
+def _xdg(env_name: str, fallback: str) -> str:
+    value = os.environ.get(env_name)
+    if value:
+        return value
+    return os.path.join(os.path.expanduser("~"), fallback)
+
+
+def default_config_path() -> str:
+    override = os.environ.get("IGSYNC_CONFIG")
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    return os.path.join(_xdg("XDG_CONFIG_HOME", ".config"), "igsync", "config.json")
+
+
+def default_state_dir() -> str:
+    override = os.environ.get("IGSYNC_STATE_DIR")
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    return os.path.join(_xdg("XDG_STATE_HOME", os.path.join(".local", "state")), "igsync")
+
+
+def default_cookie_dir() -> str:
+    override = os.environ.get("IGSYNC_COOKIE_DIR")
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    return os.path.join(os.path.dirname(default_config_path()), "cookies")
+
+
+def is_android_like() -> bool:
+    """True when the script runs inside a Linux environment on Android."""
+
+    return Path("/sdcard").is_dir() and Path("/system").is_dir()
+
+
+def default_mirror_dir() -> str:
+    if is_android_like():
+        return "/sdcard/Pictures/iCloud"
+    return os.path.join(os.path.expanduser("~"), "Pictures", "iCloud")
+
+
+def default_upload_dirs() -> list[str]:
+    if not is_android_like():
+        return []
+    candidates = [
+        "/sdcard/DCIM/Camera",
+        "/sdcard/DCIM/Screenshots",
+        "/sdcard/Pictures/Screenshots",
+    ]
+    return [candidate for candidate in candidates if Path(candidate).is_dir()]
+
+
+def _expand_path(value: str) -> str:
+    return os.path.abspath(os.path.expanduser(os.path.expandvars(value)))
+
+
+@dataclass
+class Config:
+    config_version: int = CONFIG_VERSION
+    apple_id: str = ""
+    region: str = "auto"  # auto | cn | global
+    mirror_dir: str = ""
+    upload_dirs: list[str] = field(default_factory=list)
+    cookie_dir: str = ""
+    state_dir: str = ""
+    poll_local_seconds: float = 10.0
+    poll_remote_seconds: float = 15.0
+    settle_seconds: float = 10.0
+    folder_structure: str = "year_month"  # none | year_month
+    download_media_types: list[str] = field(default_factory=lambda: ["image", "video"])
+    download_since_days: float | None = None
+    min_free_bytes: int = 512 * 1024 * 1024
+    android_media_scan: bool = True
+    media_scan_command: list[str] | None = None
+    max_upload_attempts: int = 5
+    log_level: str = "INFO"
+
+    @classmethod
+    def defaults(cls) -> Config:
+        return cls(
+            mirror_dir=default_mirror_dir(),
+            upload_dirs=default_upload_dirs(),
+            cookie_dir=default_cookie_dir(),
+            state_dir=default_state_dir(),
+        )
+
+    def validate(self) -> None:
+        if self.region not in {"auto", "cn", "global"}:
+            raise ConfigError("region must be auto, cn, or global")
+        if self.folder_structure not in {"none", "year_month"}:
+            raise ConfigError("folder_structure must be none or year_month")
+        if not isinstance(self.download_media_types, list) or any(
+            item not in {"image", "video"} for item in self.download_media_types
+        ):
+            raise ConfigError("download_media_types must contain only image and/or video")
+        if self.download_since_days is not None:
+            if not isinstance(self.download_since_days, (int, float)) or self.download_since_days <= 0:
+                raise ConfigError("download_since_days must be a positive number or null")
+        if not isinstance(self.min_free_bytes, int) or self.min_free_bytes < 0:
+            raise ConfigError("min_free_bytes must be a non-negative integer")
+        for name in ("poll_local_seconds", "poll_remote_seconds"):
+            value = getattr(self, name)
+            if not isinstance(value, (int, float)) or value <= 0:
+                raise ConfigError(f"{name} must be a positive number")
+            if value < 0.5:
+                raise ConfigError(f"{name} must be at least 0.5 seconds")
+        if not isinstance(self.settle_seconds, (int, float)) or self.settle_seconds < 0:
+            raise ConfigError("settle_seconds must be zero or more")
+        if not isinstance(self.max_upload_attempts, int) or self.max_upload_attempts < 1:
+            raise ConfigError("max_upload_attempts must be at least 1")
+        if self.log_level.upper() not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
+            raise ConfigError("log_level must be DEBUG, INFO, WARNING, or ERROR")
+
+    def normalized(self) -> Config:
+        """Return a copy with paths expanded and list values de-duplicated."""
+
+        result = Config(**asdict(self))
+        result.apple_id = (result.apple_id or "").strip()
+        result.region = result.region.strip().lower()
+        result.mirror_dir = _expand_path(result.mirror_dir) if result.mirror_dir else ""
+        result.upload_dirs = _dedupe_paths(result.upload_dirs)
+        result.cookie_dir = _expand_path(result.cookie_dir) if result.cookie_dir else ""
+        result.state_dir = _expand_path(result.state_dir) if result.state_dir else ""
+        result.download_media_types = list(
+            dict.fromkeys(str(item).lower() for item in result.download_media_types)
+        )
+        if isinstance(result.download_since_days, int):
+            result.download_since_days = float(result.download_since_days)
+        if isinstance(result.media_scan_command, str):
+            result.media_scan_command = shlex.split(result.media_scan_command)
+        if result.media_scan_command is not None:
+            result.media_scan_command = [str(part) for part in result.media_scan_command]
+        if result.media_scan_command == []:
+            result.media_scan_command = None
+        result.log_level = result.log_level.upper()
+        result.validate()
+        return result
+
+    @property
+    def state_db_path(self) -> str:
+        return os.path.join(self.state_dir, "state.sqlite3")
+
+    def to_json_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data["config_version"] = CONFIG_VERSION
+        return data
+
+
+def _dedupe_paths(values: list[str] | None) -> list[str]:
+    seen: set[str] = set()
+    result: list[str] = []
+    for raw in values or []:
+        if not str(raw).strip():
+            continue
+        expanded = _expand_path(str(raw))
+        if expanded not in seen:
+            seen.add(expanded)
+            result.append(expanded)
+    return result
+
+
+def load_config(path: str | None = None) -> Config:
+    config_path = Path(path or default_config_path())
+    try:
+        raw = config_path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ConfigError(
+            f"Config file not found: {config_path}. Run `igsync init` first."
+        ) from exc
+    except OSError as exc:
+        raise ConfigError(f"Cannot read config {config_path}: {exc}") from exc
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"Invalid JSON in {config_path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ConfigError("Config root must be a JSON object")
+
+    defaults = Config.defaults()
+    known = {item.name for item in fields(Config)}
+    values: dict[str, Any] = {}
+    for name in known:
+        if name in data:
+            values[name] = data[name]
+        else:
+            values[name] = getattr(defaults, name)
+    # A missing key should take the platform default, but an explicit empty
+    # mirror/upload list from the user must be preserved.
+    for name in ("mirror_dir", "cookie_dir", "state_dir"):
+        if name in data and not data[name]:
+            values[name] = getattr(defaults, name)
+    try:
+        config = Config(**values)
+    except TypeError as exc:
+        raise ConfigError(f"Unknown or invalid config field: {exc}") from exc
+    return config.normalized()
+
+
+def save_config(config: Config, path: str | None = None) -> Path:
+    config_path = Path(path or default_config_path())
+    config = config.normalized()
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(config.to_json_dict(), ensure_ascii=False, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".config-", dir=str(config_path.parent), text=True)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, config_path)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+    return config_path

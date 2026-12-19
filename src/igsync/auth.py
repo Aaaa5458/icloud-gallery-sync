@@ -1,0 +1,192 @@
+"""Interactive Apple Account login.
+
+The password is read from the terminal only, and is never written to our
+config or state. The Apple web session cookies are persisted by pyicloud in
+the configured cookie directory (mode 0700). Optionally pyicloud can store the
+password in the OS keyring so the daemon can re-authenticate unattended.
+"""
+
+from __future__ import annotations
+
+import getpass
+import sys
+from collections.abc import Callable
+from typing import TextIO
+
+from .config import Config
+from .errors import AuthRequiredError, BackendError
+
+
+def _auth_exceptions():
+    import pyicloud.exceptions as exc
+
+    return exc
+
+
+def service_kwargs(config: Config) -> dict:
+    china_mainland = None if config.region == "auto" else config.region == "cn"
+    return {
+        "apple_id": config.apple_id,
+        "cookie_directory": config.cookie_dir,
+        "china_mainland": china_mainland,
+        "accept_terms": True,
+    }
+
+
+def create_service(config: Config, password: str | None = None):
+    """Create a PyiCloudService, translating likely auth/network failures."""
+
+    from pyicloud import PyiCloudService
+
+    exc = _auth_exceptions()
+    auth_errors = (
+        exc.PyiCloudFailedLoginException,
+        exc.PyiCloudAuthRequiredException,
+        exc.PyiCloud2FARequiredException,
+        exc.PyiCloud2SARequiredException,
+        exc.PyiCloudNoStoredPasswordAvailableException,
+        exc.PyiCloudAccountLockedException,
+        exc.PyiCloudPasswordException,
+    )
+    connection_errors = (
+        exc.PyiCloudConnectionException,
+        exc.PyiCloudServiceUnavailable,
+        exc.PyiCloudPCSTimeoutException,
+    )
+    kwargs = service_kwargs(config)
+    try:
+        return PyiCloudService(password=password, **kwargs)
+    except auth_errors as error:
+        raise AuthRequiredError(str(error)) from error
+    except connection_errors as error:
+        raise BackendError(str(error)) from error
+
+
+def _print_2fa_hint(api) -> None:
+    method_getter = getattr(api, "two_factor_delivery_method", None)
+    method = method_getter() if callable(method_getter) else None
+    if method == "security_key":
+        raise AuthRequiredError(
+            "此账号要求使用安全密钥，当前命令行/网页方式暂不支持，请改用完整 iCloud 客户端。"
+        )
+    try:
+        delivered = api.request_2fa_code()
+    except Exception as error:  # noqa: BLE001 - a code may already be visible
+        print(f"请求验证码时出错（{error}），如果设备上已经显示验证码，可直接输入。")
+        delivered = True
+    if delivered is False:
+        method_getter = getattr(api, "two_factor_delivery_method", None)
+        method = method_getter() if callable(method_getter) else None
+        if method == "security_key":
+            raise AuthRequiredError(
+                "此账号要求使用安全密钥，当前命令行/网页方式暂不支持。"
+            )
+    notice = None
+    getter = getattr(api, "two_factor_delivery_notice", None)
+    if callable(getter):
+        try:
+            notice = getter()
+        except Exception:  # noqa: BLE001
+            notice = None
+    if notice:
+        print(notice)
+    print("Apple 要求在受信任设备上确认登录，并输入显示的 6 位验证码。")
+
+
+def complete_two_factor(api, *, input_fn: Callable[[str], str] = input) -> None:
+    """Finish the 2FA/2SA challenge after the password step."""
+
+    if getattr(api, "requires_2fa", False):
+        _print_2fa_hint(api)
+        validated = False
+        for _ in range(3):
+            code = input_fn("验证码（6 位数字）: ").strip().replace(" ", "")
+            if not code:
+                continue
+            if api.validate_2fa_code(code):
+                validated = True
+                break
+            print("验证码不正确，请重试。")
+        if not validated:
+            raise AuthRequiredError("二次验证失败或已取消。")
+        if not getattr(api, "is_trusted_session", True):
+            try:
+                api.trust_session()
+            except Exception as error:  # noqa: BLE001 - session still works untrusted
+                print(f"提示：信任此次会话失败（{error}），但当前登录仍可继续。")
+
+    elif getattr(api, "requires_2sa", False):
+        devices = list(getattr(api, "trusted_devices", []) or [])
+        if not devices:
+            raise AuthRequiredError("此账号要求两步验证，但没有可用的受信任设备。")
+        print("此账号使用旧版两步验证，请选择接收验证码的设备：")
+        for index, device in enumerate(devices, start=1):
+            print(f"  {index}. {device.get('deviceName') or '未知设备'}")
+        choice = input_fn("设备编号: ").strip()
+        try:
+            device = devices[int(choice) - 1]
+        except (ValueError, IndexError) as error:
+            raise AuthRequiredError("设备选择无效。") from error
+        if not api.send_verification_code(device):
+            raise AuthRequiredError("发送验证码失败。")
+        for _ in range(3):
+            code = input_fn("验证码: ").strip()
+            if code and api.validate_verification_code(device, code):
+                return
+            print("验证码不正确，请重试。")
+        raise AuthRequiredError("两步验证失败或已取消。")
+
+
+def interactive_login(
+    config: Config,
+    *,
+    password: str | None = None,
+    input_fn: Callable[[str], str] = input,
+    stream: TextIO | None = None,
+    remember_password: bool = False,
+) -> object:
+    """Log in with password + 2FA and persist the Apple session cookies."""
+
+    out = stream or sys.stdout
+    apple_id = config.apple_id
+    if not apple_id:
+        apple_id = input_fn("Apple ID（邮箱）: ").strip()
+        if not apple_id:
+            raise AuthRequiredError("未提供 Apple ID。")
+        config.apple_id = apple_id
+    if password is None:
+        password = getpass.getpass("Apple ID 密码（不会保存到本项目）: ")
+    if not password:
+        raise AuthRequiredError("未提供密码。")
+
+    print("正在登录 Apple…", file=out, flush=True)
+    api = create_service(config, password=password)
+    complete_two_factor(api, input_fn=input_fn)
+
+    # Reaching the photo library is a useful check for the common "Advanced
+    # Data Protection blocks web access" failure. It is not fatal here; the
+    # first sync will surface the same error with its own context.
+    try:
+        api.photos.sync_cursor()
+    except Exception as error:  # noqa: BLE001
+        print(f"提示：已登录，但读取 iCloud 照片库失败：{error}", file=out)
+        print(
+            "如果开启了「高级数据保护」，请在 iPhone 设置中打开「在网页上访问 iCloud 数据」。",
+            file=out,
+        )
+
+    if remember_password:
+        try:
+            import keyring
+            from pyicloud.utils import KEYRING_SYSTEM
+
+            keyring.set_password(KEYRING_SYSTEM, apple_id, password)
+            print("密码已保存到系统密钥环。", file=out)
+        except Exception as error:  # noqa: BLE001 - optional convenience
+            print(
+                f"无法写入系统密钥环（{error}）。会话仍会保留，但过期后需要重新登录。",
+                file=out,
+            )
+
+    print(f"登录成功。会话保存在：{config.cookie_dir}", file=out)
+    return api
