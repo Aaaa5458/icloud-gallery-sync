@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .config import Config, load_config, save_config
 from .engine import Engine
-from .errors import SyncError
+from .errors import AuthRequiredError, SyncError
 from .lock import ProcessLock
 from .media_scan import MediaScanner
 from .progress import ProgressReporter
@@ -48,8 +48,10 @@ class SyncController:
         *,
         backend_factory=None,
         media_scanner_factory=None,
+        on_auth_error=None,
     ) -> None:
         self.config_path = config_path
+        self._on_auth_error = on_auth_error
         self._backend_factory = backend_factory or (lambda cfg: PyiCloudBackend(cfg))
         self._media_scanner_factory = media_scanner_factory or (
             lambda cfg: MediaScanner(cfg, log=logging.getLogger("igsync.media_scan"))
@@ -203,6 +205,12 @@ class SyncController:
             logger.info("job %s ended with error: %s", kind, exc)
             with self._lock:
                 self._last_error = str(exc)
+            # 会话失效不该只躺在日志里：直接退回未登录，让用户重新登录
+            if isinstance(exc, AuthRequiredError) and self._on_auth_error is not None:
+                try:
+                    self._on_auth_error(str(exc))
+                except Exception:  # noqa: BLE001 - 登出失败不能掩盖原错误
+                    logger.info("session expiry cleanup failed: %s", exc)
         finally:
             if state is not None:
                 try:
@@ -227,9 +235,30 @@ class AppWebApp(LoginWebApp):
         self, config: Config, config_path: str, *, media_scanner_factory=None
     ) -> None:
         super().__init__(config, config_path)
+        self.session_notice: str | None = None
         self.controller = SyncController(
-            config_path, media_scanner_factory=media_scanner_factory
+            config_path,
+            media_scanner_factory=media_scanner_factory,
+            on_auth_error=self._expire_session,
         )
+
+    def _expire_session(self, reason: str) -> None:
+        """会话失效：清掉 Cookie 与绑定账号，直接退回重新登录。"""
+
+        logger.info("session expired, clearing it: %s", reason)
+        try:
+            self.logout()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            fresh = load_config(self.config_path)
+            fresh.apple_id = ""
+            save_config(fresh, self.config_path)
+            self.config = fresh
+        except Exception:  # noqa: BLE001
+            pass
+        self.session_notice = "会话已过期，请重新登录"
+        self.last_success = None
 
     # ---- status -------------------------------------------------------
     def status(self) -> dict[str, Any]:
@@ -249,6 +278,12 @@ class AppWebApp(LoginWebApp):
             "auto_sync": config.auto_sync,
         }
         data.update(self.controller.status())
+        from . import __version__ as _version
+
+        data["version"] = _version
+        data["session_notice"] = self.session_notice
+        if data.get("session_exists"):
+            self.session_notice = None
         try:
             usage = shutil.disk_usage(config.mirror_dir or str(Path.home()))
             data["space"] = {"free": usage.free, "total": usage.total}
@@ -588,6 +623,12 @@ APP_PAGE = r"""<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>相镜 · iCloud 同步</title>
+<script>
+try {
+  var t = localStorage.getItem("igsync-theme") || "system";
+  if (t !== "system") document.documentElement.dataset.theme = t;
+} catch (e) { /* 无 localStorage 时跟随系统 */ }
+</script>
 <style>
 /* 4 级字号：metric / title / body / cap —— 全页不再有第五级 */
 :root { --fs-metric:20px; --fs-title:16px; --fs-body:14px; --fs-cap:12px;
@@ -596,11 +637,15 @@ APP_PAGE = r"""<!doctype html>
         --primary:#2563eb; --ok:#16a34a; --warn:#f59e0b; --danger:#dc2626;
         --r-card:16px; --r-ctl:10px; --s1:8px; --s2:12px; --s3:16px; --s4:24px;
         --shadow:0 1px 2px rgba(0,0,0,.04); }
+:root[data-theme="dark"] { --bg:#0e0e10; --card:#17171a; --text:#f2f2f3;
+  --muted:#98989f; --line:#2a2a2e; --hair:rgba(255,255,255,.10);
+  --primary:#60a5fa; --ok:#4ade80; --warn:#fbbf24; --danger:#f87171;
+  --shadow:0 1px 2px rgba(0,0,0,.4); }
 @media (prefers-color-scheme: dark) {
-  :root { --bg:#0e0e10; --card:#17171a; --text:#f2f2f3; --muted:#98989f;
-          --line:#2a2a2e; --hair:rgba(255,255,255,.10);
-          --primary:#60a5fa; --ok:#4ade80; --warn:#fbbf24; --danger:#f87171;
-          --shadow:0 1px 2px rgba(0,0,0,.4); }
+  :root:not([data-theme="light"]) { --bg:#0e0e10; --card:#17171a;
+    --text:#f2f2f3; --muted:#98989f; --line:#2a2a2e;
+    --hair:rgba(255,255,255,.10); --primary:#60a5fa; --ok:#4ade80;
+    --warn:#fbbf24; --danger:#f87171; --shadow:0 1px 2px rgba(0,0,0,.4); }
 }
 * { box-sizing:border-box; }
 html { -webkit-text-size-adjust:100%; }
@@ -788,6 +833,29 @@ button.block { width:100%; }
   border:1px solid var(--line); border-radius:var(--r-ctl); white-space:pre-wrap;
   word-break:break-all; font:var(--fs-cap)/1.8 ui-monospace,Menlo,Consolas,monospace; }
 
+/* 会话过期必须主动告知，不能只躺在日志里 */
+.notice { max-width:560px; margin:0 auto; padding:11px 13px;
+  display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+  font-size:var(--fs-body); font-weight:600;
+  background:color-mix(in srgb, var(--warn) 12%, var(--card));
+  border:1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  border-radius:var(--r-ctl); }
+.notice span { flex:1; min-width:180px; }
+.notice button { min-height:36px; padding:0 14px; font-size:var(--fs-cap);
+  background:var(--warn); border-color:var(--warn); color:#fff; }
+.set-row { display:flex; align-items:center; justify-content:space-between;
+  gap:10px; padding:11px 0; border-bottom:.5px solid var(--hair);
+  font-size:var(--fs-body); }
+.set-row:last-of-type { border-bottom:0; }
+.set-row span { color:var(--muted); font-size:var(--fs-cap); }
+.set-row b { font-weight:600; font-variant-numeric:tabular-nums;
+  text-align:right; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.optlist { display:flex; flex-direction:column; }
+.opt { display:flex; align-items:center; gap:9px; padding:11px 0;
+  border-bottom:.5px solid var(--hair); font-size:var(--fs-body);
+  color:var(--text); cursor:pointer; margin:0; }
+.opt:last-child { border-bottom:0; }
+.opt input { width:auto; margin:0; accent-color:var(--primary); }
 #message { min-height:1.2em; margin:var(--s2) 0 0; font-size:var(--fs-cap);
   white-space:pre-wrap; }
 #message.error { color:var(--danger); }
@@ -851,6 +919,10 @@ button.block { width:100%; }
   </span>
 </header>
 <p id="headline">正在读取状态…</p>
+<div id="session-notice" class="notice" hidden>
+  <span id="session-notice-text"></span>
+  <button type="button" id="session-relogin">重新登录</button>
+</div>
 
 <main>
   <!-- ================= 概览 ================= -->
@@ -980,6 +1052,29 @@ button.block { width:100%; }
     </div>
   </section>
 
+  <!-- ================= 设置 ================= -->
+  <section class="card view" id="view-app" hidden>
+    <h2 class="sec">设置</h2>
+    <h3 class="sub">账号</h3>
+    <div class="set-row"><span>当前账号</span><b id="set-account">未登录</b></div>
+    <div class="actions">
+      <button type="button" id="set-add">＋ 添加账号</button>
+      <button type="button" class="danger" id="set-logout">退出登录</button>
+    </div>
+    <h3 class="sub">外观</h3>
+    <div class="optlist">
+      <label class="opt"><input type="radio" name="theme" value="system"><span>跟随系统</span></label>
+      <label class="opt"><input type="radio" name="theme" value="light"><span>浅色</span></label>
+      <label class="opt"><input type="radio" name="theme" value="dark"><span>深色</span></label>
+    </div>
+    <h3 class="sub">关于</h3>
+    <div class="set-row"><span>版本</span><b id="set-version">—</b></div>
+    <div class="set-row"><span>开源</span><b>Aaaa5458/icloud-gallery-sync</b></div>
+    <div class="set-row"><span>许可</span><b>MIT</b></div>
+    <p class="hint" style="margin-top:12px">密码只发送到本机 127.0.0.1，不写入配置、
+      状态库或日志；数据只在本机与 Apple 之间流转，无遥测、无上报。</p>
+  </section>
+
   <!-- ================= 日志 ================= -->
   <section class="card view" id="view-logs" hidden>
     <h2 class="sec">日志</h2>
@@ -999,9 +1094,11 @@ button.block { width:100%; }
   <button type="button" class="tab on" data-view="view-overview">
     <span class="ico">◎</span><span>概览</span></button>
   <button type="button" class="tab" data-view="view-settings">
-    <span class="ico">⚙</span><span>同步设置</span></button>
+    <span class="ico">⇅</span><span>同步设置</span></button>
   <button type="button" class="tab" data-view="view-logs">
     <span class="ico">≡</span><span>日志</span></button>
+  <button type="button" class="tab" data-view="view-app">
+    <span class="ico">⚙</span><span>设置</span></button>
 </nav>
 
 <!-- ================= 登录浮层 ================= -->
@@ -1244,6 +1341,15 @@ function renderStatus(d) {
   }
   $("acct-head").textContent = logged
     ? "账号会话：已保存 · " + (cfg.apple_id || "") : "账号会话：未登录";
+
+  // 会话过期要显式告知，不能只留在日志里
+  const notice = $("session-notice");
+  notice.hidden = !d.session_notice;
+  if (d.session_notice) $("session-notice-text").textContent = d.session_notice;
+
+  $("set-account").textContent = logged ? (cfg.apple_id || "已绑定") : "未登录";
+  $("set-version").textContent = d.version || "—";
+  $("set-logout").disabled = !logged;
 
   $("s-remote").textContent = (c.remote_present === undefined) ? "—" : c.remote_present;
   $("s-breakdown").textContent = c.remote_present === undefined
@@ -1616,6 +1722,43 @@ document.querySelectorAll(".tab").forEach((tab) => {
       view.hidden = view.id !== wanted;
     });
     window.scrollTo({top: 0});
+  });
+});
+
+// 会话过期：主动提示并一键重新登录
+$("session-relogin").addEventListener("click", () => {
+  loginDismissed = false;
+  $("email").value = "";
+  $("password").value = "";
+  openLoginSheet();
+  $("email").focus();
+});
+
+// 设置页：账号
+$("set-add").addEventListener("click", () => {
+  loginDismissed = false;
+  $("email").value = "";
+  $("password").value = "";
+  openLoginSheet();
+  $("email").focus();
+});
+$("set-logout").addEventListener("click", () => $("acct-logout").click());
+
+// 设置页：外观
+const THEME_KEY = "igsync-theme";
+const readTheme = () => {
+  try { return localStorage.getItem(THEME_KEY) || "system"; }
+  catch (e) { return "system"; }
+};
+const writeTheme = (value) => {
+  try { localStorage.setItem(THEME_KEY, value); } catch (e) { /* 忽略 */ }
+  if (value === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = value;
+};
+document.querySelectorAll('input[name="theme"]').forEach((radio) => {
+  radio.checked = radio.value === readTheme();
+  radio.addEventListener("change", () => {
+    if (radio.checked) writeTheme(radio.value);
   });
 });
 
