@@ -1372,7 +1372,20 @@ function renderStatus(d) {
   // 会话过期要显式告知，不能只留在日志里
   const notice = $("session-notice");
   notice.hidden = !d.session_notice;
-  if (d.session_notice) $("session-notice-text").textContent = d.session_notice;
+  if (d.session_notice) {
+    $("session-notice-text").textContent = d.session_notice;
+    // 会话失效要主动把登录层推到用户面前，而不是等他自己去点右上角
+    if (d.session_notice !== lastSessionNotice) {
+      lastSessionNotice = d.session_notice;
+      if (!loginDismissed) {
+        setLoginStep("credentials");
+        openLoginSheet();
+        $("email").focus();
+      }
+    }
+  } else {
+    lastSessionNotice = null;
+  }
 
   $("set-account").textContent = logged ? (cfg.apple_id || "已绑定") : "未登录";
   $("set-version").textContent = d.version || "—";
@@ -1718,6 +1731,7 @@ $("btn-diag").addEventListener("click", async () => {
 
 // ---- 登录浮层（独立弹层，不再页内展开） -------------------------
 let loginDismissed = false;
+let lastSessionNotice = null;
 
 // 登录与验证码分两步：进验证码时收起账号表单，让输入框顶到最上面
 function setLoginStep(step) {

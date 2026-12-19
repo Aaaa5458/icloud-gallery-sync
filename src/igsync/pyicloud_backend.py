@@ -70,6 +70,10 @@ def _api_errors() -> Iterator[None]:
         raise BackendError(f"iCloud 网络错误：{error}") from error
 
 
+#: 会话不可用时给前端的统一状态，前端据此点亮黄色提示条并引导重新登录。
+RELOGIN_REQUIRED = "会话已失效，请重新登录。"
+
+
 def _friendly_auth_error(error: Exception) -> Exception:
     """把 Apple 的英文鉴权错误翻成能照做的中文提示。"""
 
@@ -137,6 +141,21 @@ class PyiCloudBackend:
             raise AuthRequiredError(
                 "iCloud 会话需要二次验证，请运行 `igsync login` 完成登录。"
             )
+        # 前置检查：api.photos 是懒属性，不发请求，"能取到"不代表会话可用。
+        # 这里真调一次，把 421 / 凭证缺失挡在预览开始之前，
+        # 并统一成「需要重新登录」，让前端点亮已有的黄色提示条。
+        if not self._webauth_cookie(api):
+            raise AuthRequiredError(RELOGIN_REQUIRED)
+        if getattr(api, "requires_2sa", False):
+            raise AuthRequiredError(RELOGIN_REQUIRED)
+        try:
+            with _api_errors():
+                api.photos.sync_cursor()
+        except Exception as error:  # noqa: BLE001
+            friendly = _friendly_auth_error(error)
+            if isinstance(friendly, AuthRequiredError):
+                raise AuthRequiredError(RELOGIN_REQUIRED) from error
+            raise friendly from error
         try:
             with _api_errors():
                 photos = api.photos

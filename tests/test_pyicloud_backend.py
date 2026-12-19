@@ -172,12 +172,21 @@ def test_backend_reuses_the_authenticated_api(tmp_path, monkeypatch):
     from igsync.config import Config
 
     class _Photos:
-        pass
+        def sync_cursor(self):
+            return "cursor"
+
+    class _Jar:
+        def get(self, name):
+            return "token" if name == "X-APPLE-WEBAUTH-TOKEN" else None
+
+    class _Session:
+        cookies = _Jar()
 
     class _Api:
         requires_2fa = False
         requires_2sa = False
         photos = _Photos()
+        session = _Session()
 
     config = Config(
         apple_id="me@example.com",
@@ -208,13 +217,22 @@ def test_provided_api_is_not_rejected_for_stale_2fa_flag(tmp_path, monkeypatch):
     from igsync.config import Config
 
     class _Photos:
-        pass
+        def sync_cursor(self):
+            return "cursor"
+
+    class _Jar:
+        def get(self, name):
+            return "token" if name == "X-APPLE-WEBAUTH-TOKEN" else None
+
+    class _Session:
+        cookies = _Jar()
 
     class _Api:
         # 登录刚过完 2FA，标志仍为真——这正是真机上看到的样子
         requires_2fa = True
         requires_2sa = False
         photos = _Photos()
+        session = _Session()
 
     config = Config(
         apple_id="me@example.com",
@@ -303,3 +321,88 @@ def test_auth_errors_are_translated_to_chinese():
     # 与鉴权无关的错误原样返回，不能被吞成登录问题
     other = Exception("磁盘空间不足")
     assert pb._friendly_auth_error(other) is other
+
+
+def test_missing_webauth_cookie_short_circuits_to_relogin(tmp_path, monkeypatch):
+    """The check must fire before any endpoint call, not halfway through one."""
+
+    from igsync import pyicloud_backend as pb
+    from igsync.config import Config
+    from igsync.errors import AuthRequiredError
+
+    class _Jar:
+        def get(self, name):
+            return None
+
+    class _Session:
+        cookies = _Jar()
+
+    class _Photos:
+        def sync_cursor(self):
+            raise AssertionError("cookie 缺失时不该发起请求")
+
+    class _Api:
+        requires_2fa = False
+        requires_2sa = False
+        photos = _Photos()
+        session = _Session()
+
+    config = Config(
+        apple_id="me@example.com",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        region="global",
+    )
+    monkeypatch.setattr(pb, "create_service", lambda cfg, password=None: _Api())
+
+    backend = pb.PyiCloudBackend(config)
+    try:
+        backend.connect()
+        raise AssertionError("应当要求重新登录")
+    except AuthRequiredError as error:
+        assert str(error) == pb.RELOGIN_REQUIRED
+
+
+def test_auth_failure_during_preflight_is_reported_as_relogin(tmp_path, monkeypatch):
+    from igsync import pyicloud_backend as pb
+    from igsync.config import Config
+    from igsync.errors import AuthRequiredError
+
+    class _Jar:
+        def get(self, name):
+            return "token"
+
+    class _Session:
+        cookies = _Jar()
+
+    class _Photos:
+        def sync_cursor(self):
+            raise RuntimeError(
+                'Authentication required for Account. (421): {"error":'
+                ' "Missing X-APPLE-WEBAUTH-TOKEN cookie"}'
+            )
+
+    class _Api:
+        requires_2fa = False
+        requires_2sa = False
+        photos = _Photos()
+        session = _Session()
+
+    config = Config(
+        apple_id="me@example.com",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        region="global",
+    )
+    monkeypatch.setattr(pb, "create_service", lambda cfg, password=None: _Api())
+
+    backend = pb.PyiCloudBackend(config)
+    try:
+        backend.connect()
+        raise AssertionError("应当要求重新登录")
+    except AuthRequiredError as error:
+        assert str(error) == pb.RELOGIN_REQUIRED
