@@ -8,6 +8,7 @@ login page. The login/2FA flow is shared with :mod:`igsync.webui`.
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import threading
 from collections import deque
@@ -269,6 +270,46 @@ class AppWebApp(LoginWebApp):
     def logs(self, after: int = 0) -> dict[str, Any]:
         return self.controller.logs(after)
 
+    # ---- directory helpers ---------------------------------------------
+    def dir_check(self, path: str) -> dict[str, Any]:
+        """Report whether a mirror directory exists and is usable.
+
+        Purely local: no network, no side effects. The UI uses this to offer
+        creating a missing directory instead of failing at sync time.
+        """
+
+        raw = (path or "").strip()
+        if not raw:
+            return {"path": "", "exists": False, "error": "路径为空"}
+        if not os.path.isabs(raw):
+            return {"path": raw, "exists": False, "error": "需绝对路径"}
+        target = Path(raw)
+        exists = target.exists()
+        if exists and not target.is_dir():
+            return {
+                "path": raw, "exists": True, "is_dir": False,
+                "writable": False, "error": "该路径是文件，不是目录",
+            }
+        parent = target.parent
+        return {
+            "path": raw,
+            "exists": exists,
+            "is_dir": exists,
+            "writable": os.access(target, os.W_OK) if exists else False,
+            "parent_writable": os.access(parent, os.W_OK) if parent.exists() else False,
+            "error": None,
+        }
+
+    def dir_mkdir(self, path: str) -> dict[str, Any]:
+        raw = (path or "").strip()
+        if not os.path.isabs(raw):
+            raise WebError("需绝对路径。")
+        try:
+            Path(raw).mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise WebError(f"创建目录失败：{exc}") from exc
+        return self.dir_check(raw)
+
     # ---- config -------------------------------------------------------
     def update_config(self, data: dict[str, Any]) -> dict[str, Any]:
         config = load_config(self.config_path)
@@ -392,6 +433,13 @@ class _AppHandler(_Handler):
                 after = 0
             self._json(200, self.app.logs(after))
             return
+        if parsed.path == "/api/dir/check":
+            if not self._authorized():
+                self._forbidden()
+                return
+            raw_path = parse_qs(parsed.query).get("path", [""])[0]
+            self._json(200, self.app.dir_check(raw_path))
+            return
         super().do_GET()
 
     def do_POST(self) -> None:  # noqa: N802
@@ -403,6 +451,7 @@ class _AppHandler(_Handler):
             "/api/auto/start",
             "/api/auto/stop",
             "/api/logout",
+            "/api/dir/mkdir",
         }
         if path not in mine:
             super().do_POST()
@@ -444,6 +493,8 @@ class _AppHandler(_Handler):
                 self._json(200, self.app.stop_job())
             elif path == "/api/logout":
                 self._json(200, self.app.logout())
+            elif path == "/api/dir/mkdir":
+                self._json(200, self.app.dir_mkdir(str(data.get("path", ""))))
             else:  # pragma: no cover - guarded above
                 self._json(404, {"error": "not found"})
         except WebError as error:
@@ -864,9 +915,18 @@ code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
 
   <section>
     <h2>目录</h2>
-    <label>iCloud 下载目录
-      <input id="cfg-mirror" placeholder="/sdcard/Pictures/iCloud"></label>
+    <label>iCloud 下载目录</label>
+    <div class="row" style="align-items:center">
+      <input id="cfg-mirror" placeholder="/sdcard/Pictures/iCloud" style="margin-top:0">
+      <div style="flex:0 0 auto">
+        <button type="button" class="secondary" id="btn-pickdir"
+                style="margin:0;min-height:44px">选择</button>
+      </div>
+    </div>
     <div class="field-note" id="mirror-note">下载的云端文件存放位置</div>
+    <div class="actions" id="mkdir-actions" hidden>
+      <button type="button" class="ghost" id="btn-mkdir">创建该目录</button>
+    </div>
 
     <label style="margin-top:16px">要上传的本地目录
       <textarea id="cfg-uploads" placeholder="/sdcard/DCIM/Camera"></textarea></label>
@@ -1145,6 +1205,7 @@ function renderStatus(d) {
   applyScopeLinkage();
   validateFree();
   validateDirs();
+  checkMirror(false);
   renderResult(d);
 }
 
@@ -1358,10 +1419,8 @@ $("cfg-days").addEventListener("input", () => {});
 $("cfg-free").addEventListener("input", () => { validateFree(); });
 $("cfg-uploads").addEventListener("input", () => { validateDirs(); });
 $("cfg-mirror").addEventListener("input", () => {
-  const v = $("cfg-mirror").value.trim();
-  $("mirror-note").classList.toggle("bad", !!v && !v.startsWith("/"));
-  if (v && !v.startsWith("/")) $("mirror-note").textContent = "需绝对路径";
-  else applyScopeLinkage();
+  checkMirror(true);
+  applyScopeLinkage();
 });
 
 // 常用目录快捷芯片
@@ -1376,6 +1435,72 @@ document.querySelectorAll(".chipbtn").forEach(btn => {
     btn.classList.toggle("on", list.includes(dir));
     validateDirs();
   });
+});
+
+// ---- 下载目录：SAF 选择 + 校验 + 按需创建 --------------------------
+let lastMirrorChecked = null;
+
+function setMirrorNote(text, kind) {
+  const note = $("mirror-note");
+  note.textContent = text;
+  note.className = "field-note" + (kind ? " " + kind : "");
+}
+
+async function checkMirror(force) {
+  const path = $("cfg-mirror").value.trim();
+  if (!force && path === lastMirrorChecked) return;
+  lastMirrorChecked = path;
+  const mkdirBox = $("mkdir-actions");
+  mkdirBox.hidden = true;
+  if (!path) { setMirrorNote("下载的云端文件存放位置"); return; }
+  if (!path.startsWith("/")) { setMirrorNote("需绝对路径", "bad"); return; }
+  try {
+    const r = await call("/api/dir/check?path=" + encodeURIComponent(path));
+    if (r.error) { setMirrorNote(r.error, "bad"); return; }
+    if (r.exists && r.is_dir && r.writable) {
+      setMirrorNote("目录存在且可写");
+    } else if (r.exists && !r.is_dir) {
+      setMirrorNote("该路径是文件，不是目录", "bad");
+    } else if (r.exists && !r.writable) {
+      setMirrorNote("目录存在但没有写入权限", "bad");
+    } else if (r.parent_writable) {
+      setMirrorNote("目录不存在，是否创建？", "warn");
+      mkdirBox.hidden = false;
+    } else {
+      setMirrorNote("目录不存在，且上级目录不可写", "bad");
+    }
+  } catch (e) {
+    setMirrorNote("无法检查目录：" + e.message, "bad");
+  }
+}
+
+// SAF 目录选择器结果（由 MainActivity 回调）
+window.onDirPicked = function (res) {
+  if (!res) return;
+  if (res.error) { msg(res.error, "error"); return; }
+  if (!res.path) return;
+  $("cfg-mirror").value = res.path;
+  checkMirror(true);
+  applyScopeLinkage();
+  msg("已选择目录：" + res.path, "ok");
+};
+
+$("btn-pickdir").addEventListener("click", () => {
+  if (typeof AndroidBridge !== "undefined" && AndroidBridge.pickDirectory) {
+    AndroidBridge.pickDirectory("onDirPicked");
+  } else {
+    msg("当前环境不支持目录选择，请手动输入路径。", "error");
+  }
+});
+
+$("btn-mkdir").addEventListener("click", async () => {
+  const path = $("cfg-mirror").value.trim();
+  if (!confirm("创建目录 " + path + " ？")) return;
+  try {
+    await call("/api/dir/mkdir", {path});
+    await checkMirror(true);
+    msg("目录已创建。", "ok");
+  } catch (e) { msg(e.message, "error"); }
 });
 
 // 复制脱敏日志

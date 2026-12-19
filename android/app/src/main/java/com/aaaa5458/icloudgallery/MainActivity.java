@@ -8,8 +8,12 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
+import android.util.Log;
 import android.view.View;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -27,8 +31,14 @@ import com.chaquo.python.android.AndroidPlatform;
  */
 public class MainActivity extends Activity {
 
+    private static final String TAG = "igsync.shell";
+    private static final int REQ_PICK_DIR = 4101;
+    private static final int REQ_FILE_CHOOSER = 4102;
+
     private WebView webView;
     private View permissionPanel;
+    private ValueCallback<Uri[]> filePathCallback;
+    private String dirPickCallback;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -38,8 +48,10 @@ public class MainActivity extends Activity {
         // 先按标准方式预加载，确保符号在本应用命名空间内可见
         try {
             System.loadLibrary("ffi");
-        } catch (Throwable ignored) {
-            // 加载失败时由后续 import 的报错给出具体原因
+            Log.i(TAG, "libffi preloaded ok");
+        } catch (Throwable error) {
+            // 失败必须留痕，否则 dlopen 报错时无法判断是不是没加载上
+            Log.e(TAG, "libffi preload failed: " + error, error);
         }
 
         if (!Python.isStarted()) {
@@ -58,6 +70,33 @@ public class MainActivity extends Activity {
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
         webView.setWebViewClient(new WebViewClient());
+        // 文件选择器：SAF 目录选择走下方的 AndroidBridge，这里是 <input type=file>
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(
+                    WebView view, ValueCallback<Uri[]> callback,
+                    FileChooserParams params) {
+                if (filePathCallback != null) {
+                    filePathCallback.onReceiveValue(null);
+                }
+                filePathCallback = callback;
+                Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                try {
+                    startActivityForResult(intent, REQ_FILE_CHOOSER);
+                } catch (Exception error) {
+                    Log.e(TAG, "file chooser failed: " + error);
+                    filePathCallback = null;
+                    callback.onReceiveValue(null);
+                    return false;
+                }
+                return true;
+            }
+        });
+        // 暴露给页面的最小桥：只用来调起系统目录选择器
+        webView.addJavascriptInterface(new DirPickerBridge(), "AndroidBridge");
 
         Button grant = findViewById(R.id.btn_grant);
         grant.setOnClickListener(v -> requestAppPermissions());
@@ -67,6 +106,116 @@ public class MainActivity extends Activity {
         } else {
             updatePermissionText();
         }
+    }
+
+    /** 由页面调用：拉起系统目录选择器，结果经 onDirPicked 回写。 */
+    public class DirPickerBridge {
+        @android.webkit.JavascriptInterface
+        public void pickDirectory(String jsCallback) {
+            dirPickCallback = jsCallback;
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            try {
+                startActivityForResult(intent, REQ_PICK_DIR);
+            } catch (Exception error) {
+                Log.e(TAG, "tree picker failed: " + error);
+                dirPickCallback = null;
+            }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+
+        if (requestCode == REQ_FILE_CHOOSER) {
+            ValueCallback<Uri[]> callback = filePathCallback;
+            filePathCallback = null;
+            if (callback == null) {
+                return;
+            }
+            if (resultCode != RESULT_OK || data == null) {
+                callback.onReceiveValue(null);
+                return;
+            }
+            Uri uri = data.getData();
+            callback.onReceiveValue(uri == null ? null : new Uri[] {uri});
+            return;
+        }
+
+        if (requestCode != REQ_PICK_DIR) {
+            return;
+        }
+        String jsCallback = dirPickCallback;
+        dirPickCallback = null;
+        if (jsCallback == null || webView == null) {
+            return;
+        }
+        String path = "";
+        String error = "";
+        if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+            Uri tree = data.getData();
+            try {
+                // 持久化授权，重启后仍然可读写
+                final int takeFlags = data.getFlags()
+                        & (Intent.FLAG_GRANT_READ_URI_PERMISSION
+                           | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                getContentResolver().takePersistableUriPermission(tree, takeFlags);
+            } catch (Exception e) {
+                Log.w(TAG, "persistable grant failed: " + e);
+            }
+            path = treeUriToPath(tree);
+            if (path == null) {
+                path = "";
+                error = "该位置不在可直接访问的存储卷上";
+            }
+        } else if (resultCode != RESULT_OK) {
+            error = "已取消";
+        }
+        String json = "{\"path\":" + jsonString(path)
+                + ",\"error\":" + jsonString(error) + "}";
+        webView.evaluateJavascript(
+                "typeof " + jsCallback + "==='function' && "
+                + jsCallback + "(" + json + ");", null);
+    }
+
+    /**
+     * 把 SAF 的 tree URI 还原成真实路径。
+     *
+     * 引擎读写的是普通文件，必须拿到 /storage/... 这样的绝对路径；
+     * content:// 只用于选择与授权，不参与传输。
+     */
+    private static String treeUriToPath(Uri uri) {
+        if (uri == null || !"com.android.externalstorage.documents".equals(
+                uri.getAuthority())) {
+            return null;
+        }
+        String docId = DocumentsContract.getTreeDocumentId(uri);
+        int colon = docId.indexOf(':');
+        if (colon < 0) {
+            return null;
+        }
+        String volume = docId.substring(0, colon);
+        String relative = docId.substring(colon + 1);
+        String root;
+        if ("primary".equalsIgnoreCase(volume)) {
+            root = Environment.getExternalStorageDirectory().getAbsolutePath();
+        } else {
+            root = "/storage/" + volume;
+        }
+        return relative.isEmpty() ? root : root + "/" + relative;
+    }
+
+    private static String jsonString(String value) {
+        if (value == null) {
+            return "null";
+        }
+        return "\"" + value
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\n", "\\n") + "\"";
     }
 
     private boolean hasAllPermissions() {

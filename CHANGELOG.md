@@ -2,6 +2,26 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.2.2 — 2026-12-19
+
+### 新增
+
+- **下载目录可配置**：「iCloud 下载目录」改为「输入框 + 选择按钮」。
+  - 选择按钮调起系统 **SAF 目录选择器**（`ACTION_OPEN_DOCUMENT_TREE`），
+    并调用 `takePersistableUriPermission` 持久化读写授权，重启后仍有效；
+  - 选择结果从 `content://` 还原为真实绝对路径回填（`primary:` → `/storage/emulated/0/...`）；
+  - 新增 `GET /api/dir/check` 与 `POST /api/dir/mkdir`：
+    校验路径是否为绝对路径、是否存在、是否目录、是否可写、上级目录是否可写；
+  - 缺失时提示「目录不存在，是否创建？」并提供「创建该目录」按钮（二次确认）；
+  - 默认值仍为 `/sdcard/Pictures/iCloud`，可自由修改。
+- WebView 补齐 `WebChromeClient.onShowFileChooser`，文件选择回调正确释放，
+  避免回调泄漏导致页面卡死。
+
+### 说明
+
+- 传输仍读写真实文件路径，SAF 的 `content://` 只用于选择与授权；
+- 保留 `MANAGE_EXTERNAL_STORAGE`，引擎不依赖 content 协议。
+
 ## 0.2.1 — 2026-12-19
 
 ### 新增

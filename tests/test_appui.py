@@ -167,3 +167,43 @@ def test_app_http_dashboard_endpoints(tmp_path):
     finally:
         server.app.controller.wait_idle(30)
         server.close()
+
+
+def test_dir_check_and_mkdir(tmp_path):
+    _, path = _make_config(tmp_path)
+    app = AppWebApp(load_config(path), path)
+
+    missing = str(tmp_path / "mirror-new")
+    result = app.dir_check(missing)
+    assert result["exists"] is False
+    assert result["error"] is None
+    assert result["parent_writable"] is True
+
+    created = app.dir_mkdir(missing)
+    assert created["exists"] is True
+    assert created["is_dir"] is True
+    assert created["writable"] is True
+
+    # 再检查已存在目录
+    again = app.dir_check(missing)
+    assert again["exists"] and again["writable"]
+
+
+def test_dir_check_rejects_bad_paths(tmp_path):
+    _, path = _make_config(tmp_path)
+    app = AppWebApp(load_config(path), path)
+
+    assert app.dir_check("")["error"] == "路径为空"
+    assert app.dir_check("relative/path")["error"] == "需绝对路径"
+
+    target = tmp_path / "a.txt"
+    target.write_text("x", encoding="utf-8")
+    assert app.dir_check(str(target))["error"] == "该路径是文件，不是目录"
+
+
+def test_dir_mkdir_rejects_relative(tmp_path):
+    _, path = _make_config(tmp_path)
+    app = AppWebApp(load_config(path), path)
+
+    with pytest.raises(WebError):
+        app.dir_mkdir("relative/path")
