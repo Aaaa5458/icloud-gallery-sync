@@ -35,6 +35,11 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK_DIR = 4101;
     private static final int REQ_FILE_CHOOSER = 4102;
 
+    /** 环境自检：libffi 预加载结果，供 Python 侧读取后暴露到 /api/status。 */
+    public static volatile String libffiStatus = "未执行";
+    public static volatile String libffiDetail = "";
+    public static volatile String nativeLibDir = "";
+
     private WebView webView;
     private View permissionPanel;
     private ValueCallback<Uri[]> filePathCallback;
@@ -46,11 +51,16 @@ public class MainActivity extends Activity {
 
         // cffi 的 _cffi_backend.so 从 files/ 目录加载，依赖 libffi.so；
         // 先按标准方式预加载，确保符号在本应用命名空间内可见
+        nativeLibDir = getApplicationInfo().nativeLibraryDir;
         try {
             System.loadLibrary("ffi");
-            Log.i(TAG, "libffi preloaded ok");
+            libffiStatus = "已加载";
+            libffiDetail = "System.loadLibrary(\"ffi\") 成功";
+            Log.i(TAG, "libffi preloaded ok from " + nativeLibDir);
         } catch (Throwable error) {
             // 失败必须留痕，否则 dlopen 报错时无法判断是不是没加载上
+            libffiStatus = "加载失败";
+            libffiDetail = String.valueOf(error);
             Log.e(TAG, "libffi preload failed: " + error, error);
         }
 

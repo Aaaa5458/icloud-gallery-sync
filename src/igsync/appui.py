@@ -265,7 +265,27 @@ class AppWebApp(LoginWebApp):
         except Exception:  # noqa: BLE001
             pass
         data["last_sync_at"] = last_sync
+        data["selfcheck"] = self.self_check()
         return data
+
+    def self_check(self) -> dict[str, Any]:
+        """环境自检；由安卓桥提供，桌面端给出可读的降级说明。"""
+
+        try:
+            from igsync_app import self_check as _check  # type: ignore[import-not-found]
+        except Exception:  # noqa: BLE001 - desktop / tests have no bridge
+            return {
+                "java_load": "不适用",
+                "java_detail": "桌面环境无安卓桥",
+                "native_lib_dir": "",
+                "libffi_file": "不适用",
+                "symbol": "不适用",
+                "ctypes_import": "不适用",
+            }
+        try:
+            return _check()
+        except Exception as error:  # noqa: BLE001
+            return {"java_load": "自检失败", "java_detail": str(error)}
 
     def logs(self, after: int = 0) -> dict[str, Any]:
         return self.controller.logs(after)
@@ -599,9 +619,26 @@ header { position:sticky; top:0; z-index:5; display:flex; align-items:center; ga
          backdrop-filter:blur(8px); }
 header h1 { margin:0; font-size:20px; font-weight:700; letter-spacing:.2px; }
 header .sub { color:var(--muted); font-size:11px; margin-top:2px; }
-header .pill { margin-left:auto; padding:4px 11px; border-radius:99px; font-size:12px;
-               font-weight:600; white-space:nowrap; background:var(--line); color:var(--muted); }
+header .acct { position:relative; margin-left:auto; }
+header .pill { display:inline-flex; align-items:center; gap:7px; padding:6px 12px;
+               border-radius:99px; font-size:12px; font-weight:600; white-space:nowrap;
+               background:var(--line); color:var(--muted); border:1px solid transparent;
+               cursor:pointer; min-height:34px; font-family:inherit; }
+header .pill::after { content:"▾"; font-size:10px; opacity:.6; }
 header .pill.on { background:var(--ok-soft); color:var(--ok); }
+header .pill.wait { background:var(--warn-soft); color:var(--warn); }
+header .pill .dot { width:7px; height:7px; border-radius:50%; background:currentColor; }
+.acct-menu { position:absolute; right:0; top:calc(100% + 7px); z-index:20; min-width:190px;
+             background:var(--card); border:1px solid var(--line); border-radius:14px;
+             box-shadow:0 8px 28px rgba(15,23,42,.16); overflow:hidden; padding:5px; }
+.acct-head { padding:8px 10px; font-size:12px; color:var(--muted);
+             border-bottom:1px solid var(--line); margin-bottom:4px;
+             font-variant-numeric:tabular-nums; }
+.acct-item { display:block; width:100%; text-align:left; min-height:40px; margin:0;
+             padding:0 10px; background:transparent; color:var(--text); border:0;
+             border-radius:9px; font-weight:500; font-size:14px; }
+.acct-item:hover { background:var(--bg); filter:none; }
+.acct-item.danger { color:var(--danger); }
 #headline { margin:0 0 4px; color:var(--muted); font-size:13px; }
 
 h2 { font-size:14px; font-weight:700; margin:0 0 var(--s2); letter-spacing:.2px;
@@ -666,6 +703,10 @@ button.busy { background:var(--muted); }
 .badge.wait { background:var(--warn-soft); color:var(--warn); }
 
 /* 进度条 */
+#selfcheck-box { margin:10px 0 0; padding:11px; background:var(--bg);
+  border:1px solid var(--line); border-radius:12px; white-space:pre-wrap;
+  word-break:break-all; font:12px/1.7 ui-monospace,Menlo,Consolas,monospace; }
+#selfcheck-box .bad { color:var(--danger); }
 #progress { margin-top:var(--s2); }
 #progress[hidden] { display:none; }
 #progress .track { height:6px; border-radius:99px; background:var(--line); overflow:hidden; }
@@ -770,7 +811,17 @@ code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
       <h1>相镜</h1>
       <div class="sub">iCloud Gallery Sync</div>
     </div>
-    <span class="pill" id="acct-pill">未登录</span>
+    <span class="acct">
+      <button type="button" class="pill" id="acct-pill" aria-haspopup="menu"
+              aria-expanded="false">未登录</button>
+      <div class="acct-menu" id="acct-menu" role="menu" hidden>
+        <div class="acct-head" id="acct-head">账号会话：未登录</div>
+        <button type="button" class="acct-item" id="acct-switch"
+                role="menuitem">切换账号</button>
+        <button type="button" class="acct-item danger" id="acct-logout"
+                role="menuitem">退出登录</button>
+      </div>
+    </span>
   </header>
   <p id="headline">正在读取状态…</p>
 
@@ -839,11 +890,15 @@ code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
       <div class="chip"><span>本地文件</span><b class="num" id="s-local">—</b></div>
       <div class="chip"><span>已去重关联</span><b class="num" id="s-links">—</b></div>
       <div class="chip"><span>剩余空间</span><b class="num" id="s-space">—</b></div>
-      <div class="chip"><span>账号会话</span><b class="small" id="s-session">…</b></div>
-      <div class="chip"><span>绑定账号</span><b class="small" id="s-email">…</b></div>
       <div class="chip"><span>上次同步</span><b class="small" id="s-lastsync">…</b></div>
       <div class="chip"><span>当前任务</span><b class="small" id="s-mode">…</b></div>
     </div>
+    <div class="logbar" style="margin-top:12px">
+      <button type="button" class="secondary" id="btn-selfcheck">环境自检</button>
+      <button type="button" class="secondary" id="btn-diag">复制诊断信息</button>
+    </div>
+    <pre id="selfcheck-box" hidden></pre>
+
     <div id="progress" hidden>
       <div class="p-head">
         <span id="progress-text">准备中…</span>
@@ -950,10 +1005,6 @@ code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
       <button class="secondary" id="btn-plan">预览（不传输）</button>
       <button class="ghost" id="btn-auto">开始自动同步</button>
       <button class="secondary" id="btn-save">保存设置</button>
-    </div>
-    <div class="actions">
-      <button class="secondary" id="btn-login">登录 / 换账号</button>
-      <button class="danger" id="btn-logout">退出登录</button>
     </div>
     <p id="message" role="status"></p>
   </section>
@@ -1136,10 +1187,26 @@ function renderStatus(d) {
   const c = d.counts || {}, cfg = d.config || {};
   const logged = !!d.session_exists;
 
-  $("acct-pill").textContent = logged ? "已登录" : "未登录";
-  $("acct-pill").className = "pill" + (logged ? " on" : "");
-  $("s-session").textContent = logged ? "已保存" : "未登录";
-  $("s-email").textContent = maskEmail(cfg.apple_id);
+  const pill = $("acct-pill");
+  const masked = maskEmail(cfg.apple_id);
+  if (d.stage === "2fa" || d.stage === "2sa") {
+    pill.textContent = "等待验证码";
+    pill.className = "pill wait";
+    pill.setAttribute("aria-expanded", "false");
+  } else if (logged) {
+    pill.textContent = "";
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    pill.append(dot, document.createTextNode(masked));
+    pill.className = "pill on";
+  } else {
+    pill.textContent = "未登录";
+    pill.className = "pill";
+    $("acct-menu").hidden = true;
+    pill.setAttribute("aria-expanded", "false");
+  }
+  $("acct-head").textContent = logged
+    ? "账号会话：已保存 · " + masked : "账号会话：未登录";
 
   $("s-remote").textContent = (c.remote_present === undefined) ? "—" : c.remote_present;
   $("s-local").textContent = (c.local_present === undefined) ? "—" : c.local_present;
@@ -1179,7 +1246,8 @@ function renderStatus(d) {
   $("btn-sync").disabled = d.busy || !logged || insufficient;
   $("btn-auto").textContent = d.mode === "auto" ? "停止自动同步" : "开始自动同步";
   $("btn-auto").disabled = (d.busy && d.mode !== "auto") || !logged || insufficient;
-  $("btn-logout").disabled = !logged;
+  $("acct-switch").disabled = !logged;
+  $("acct-logout").disabled = !logged;
 
   if (!logged) $("headline").textContent = "先登录 Apple 账号，再设置同步范围。";
   else if (d.busy) $("headline").textContent = "正在运行：" + (modeNames[d.mode] || d.mode) + "…";
@@ -1396,7 +1464,8 @@ $("btn-auto").addEventListener("click", async () => {
   } catch (e) { msg(e.message, "error"); }
 });
 
-$("btn-logout").addEventListener("click", async () => {
+$("acct-logout").addEventListener("click", async () => {
+  $("acct-menu").hidden = true;
   if (!confirm("退出登录会删除本机保存的 Apple 会话 Cookie，需要重新登录。继续？")) return;
   try {
     const d = await call("/api/logout", {});
@@ -1405,10 +1474,103 @@ $("btn-logout").addEventListener("click", async () => {
   } catch (e) { msg(e.message, "error"); }
 });
 
-$("btn-login").addEventListener("click", () => {
+// ---- 环境自检 / 复制诊断信息 ------------------------------------
+function selfcheckLines() {
+  const s = (statusData && statusData.selfcheck) || {};
+  return [
+    "Java 预加载 libffi：" + (s.java_load || "未知"),
+    "详情：" + (s.java_detail || "—"),
+    "nativeLibraryDir：" + (s.native_lib_dir || "—"),
+    "libffi.so：" + (s.libffi_file || "—"),
+    "ctypes 导入：" + (s.ctypes_import || "—"),
+    "符号 ffi_type_sint8：" + (s.symbol || "—"),
+  ];
+}
+
+$("btn-selfcheck").addEventListener("click", async () => {
+  const box = $("selfcheck-box");
+  box.hidden = false;
+  box.textContent = "自检中…";
+  try {
+    const d = await call("/api/status");
+    statusData = d;
+    box.textContent = selfcheckLines().join("\n");
+    msg("自检完成。", "ok");
+  } catch (e) {
+    box.textContent = "自检失败：" + e.message;
+    msg(e.message, "error");
+  }
+});
+
+$("btn-diag").addEventListener("click", async () => {
+  const lines = [
+    "=== 相镜诊断信息 ===",
+    "版本：" + ((statusData && statusData.config) ? "见包内 versionName" : "—"),
+    "时间：" + new Date().toISOString(),
+    "",
+    "=== 环境自检 ===",
+    ...selfcheckLines(),
+    "",
+    "=== 脱敏日志（最近）===",
+    ...logRaw.slice(-120).map(redactLine),
+  ];
+  const text = lines.join("\n");
+  try {
+    await navigator.clipboard.writeText(text);
+    msg("已复制诊断信息（日志已脱敏）。", "ok");
+  } catch (e) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (e2) { ok = false; }
+    ta.remove();
+    msg(ok ? "已复制诊断信息（日志已脱敏）。" : "复制失败，请手动选择。",
+        ok ? "ok" : "error");
+  }
+});
+
+// 右上角账号入口：未登录展开登录卡；等待验证码聚焦验证码；已登录弹账号菜单
+$("acct-pill").addEventListener("click", (event) => {
+  event.stopPropagation();
+  const data = statusData || {};
+  if (data.stage === "2fa" || data.stage === "2sa") {
+    const target = data.stage === "2fa" ? $("twofa-code") : $("twosa-device");
+    $("login-section").hidden = false;
+    $("login-section").open = true;
+    if (target) target.focus();
+    $("login-section").scrollIntoView({behavior: "smooth", block: "center"});
+    return;
+  }
+  if (data.session_exists) {
+    const menu = $("acct-menu");
+    menu.hidden = !menu.hidden;
+    $("acct-pill").setAttribute("aria-expanded", String(!menu.hidden));
+    return;
+  }
   const sec = $("login-section");
-  if (sec.hidden) { sec.hidden = false; sec.open = true; $("email").focus(); }
-  else { sec.hidden = true; }
+  sec.hidden = false;
+  sec.open = true;
+  $("email").focus();
+  sec.scrollIntoView({behavior: "smooth", block: "center"});
+});
+
+$("acct-menu").addEventListener("click", (event) => event.stopPropagation());
+document.addEventListener("click", () => {
+  $("acct-menu").hidden = true;
+  $("acct-pill").setAttribute("aria-expanded", "false");
+});
+
+$("acct-switch").addEventListener("click", () => {
+  $("acct-menu").hidden = true;
+  const sec = $("login-section");
+  sec.hidden = false;
+  sec.open = true;
+  $("email").value = "";
+  $("password").value = "";
+  $("email").focus();
+  sec.scrollIntoView({behavior: "smooth", block: "center"});
 });
 
 // 单选范围联动
@@ -1538,6 +1700,7 @@ $("login-button").addEventListener("click", async () => {
       $("twofa-section").hidden = true;
       $("twosa-section").hidden = true;
       $("login-section").hidden = true;
+      $("acct-menu").hidden = true;
       msg(data.warning || "登录成功。", data.warning ? "" : "ok");
     } else if (data.stage === "2fa") {
       $("twofa-section").hidden = false;
@@ -1567,6 +1730,7 @@ $("twofa-submit").addEventListener("click", async () => {
     if (data.ok) {
       $("twofa-section").hidden = true;
       $("login-section").hidden = true;
+      $("acct-menu").hidden = true;
       msg(data.warning || "登录成功。", data.warning ? "" : "ok");
     }
     refresh();
@@ -1599,6 +1763,7 @@ $("twosa-submit").addEventListener("click", async () => {
     if (data.ok) {
       $("twosa-section").hidden = true;
       $("login-section").hidden = true;
+      $("acct-menu").hidden = true;
       msg(data.warning || "登录成功。", data.warning ? "" : "ok");
     }
     refresh();
