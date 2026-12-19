@@ -11,7 +11,7 @@ from __future__ import annotations
 import getpass
 import sys
 from collections.abc import Callable
-from typing import TextIO
+from typing import Any, TextIO
 
 from .config import Config
 from .errors import AuthRequiredError, BackendError
@@ -21,6 +21,36 @@ def _auth_exceptions():
     import pyicloud.exceptions as exc
 
     return exc
+
+
+#: 每个 Apple 请求的 (连接, 读取) 超时秒数。
+#:
+#: pyicloud 把 timeout 默认成 None，也就是无限等待。任何一个 Apple 端点
+#: 卡住，`/api/login` 就永远不会返回，前端会一直停在「正在登录」，
+#: 验证码输入框也就永远出不来。这里给所有出站请求兜一个上限。
+REQUEST_TIMEOUT = (15.0, 60.0)
+
+
+def apply_request_timeout(service: Any, timeout: tuple[float, float] = REQUEST_TIMEOUT) -> None:
+    """Give every request a deadline so a stalled endpoint cannot hang the UI."""
+
+    session = getattr(service, "session", None)
+    if session is None:
+        return
+    for name in ("request", "request_raw"):
+        original = getattr(session, name, None)
+        if original is None or getattr(original, "_igsync_timeout", False):
+            continue
+
+        def wrap(fn):
+            def call(*args, **kwargs):
+                kwargs.setdefault("timeout", timeout)
+                return fn(*args, **kwargs)
+
+            call._igsync_timeout = True  # type: ignore[attr-defined]
+            return call
+
+        setattr(session, name, wrap(original))
 
 
 def service_kwargs(config: Config) -> dict:
@@ -61,11 +91,13 @@ def create_service(config: Config, password: str | None = None):
     )
     kwargs = service_kwargs(config)
     try:
-        return PyiCloudService(password=password, **kwargs)
+        service = PyiCloudService(password=password, **kwargs)
     except auth_errors as error:
         raise AuthRequiredError(str(error)) from error
     except connection_errors as error:
         raise BackendError(str(error)) from error
+    apply_request_timeout(service)
+    return service
 
 
 def _print_2fa_hint(api) -> None:

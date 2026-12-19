@@ -1771,6 +1771,12 @@ $("login-button").addEventListener("click", async () => {
   if (!email || !password) { msg("请填写 Apple ID 和密码。", "error"); return; }
   msg("正在登录 Apple，请稍候…");
   $("login-button").disabled = true;
+  // 计时：让用户知道还在跑，而不是怀疑页面卡死
+  const startedAt = Date.now();
+  const ticker = setInterval(() => {
+    const seconds = Math.round((Date.now() - startedAt) / 1000);
+    $("login-button").textContent = "登录中… " + seconds + "s";
+  }, 1000);
   try {
     const data = await call("/api/login", {
       email, password, region: $("region").value,
@@ -1799,7 +1805,11 @@ $("login-button").addEventListener("click", async () => {
     }
     refresh();
   } catch (e) { msg(e.message, "error"); }
-  finally { $("login-button").disabled = false; }
+  finally {
+    clearInterval(ticker);
+    $("login-button").textContent = "登录";
+    $("login-button").disabled = false;
+  }
 });
 
 const TWO_FACTOR_HINT = {
