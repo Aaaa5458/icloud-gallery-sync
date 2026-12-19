@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import getpass
 import sys
+import time
 from collections.abc import Callable
 from typing import Any, TextIO
 
@@ -104,18 +105,24 @@ def create_service(config: Config, password: str | None = None):
         raise BackendError(str(error)) from error
     apply_request_timeout(service)
     if password is None:
-        try:
-            service.authenticate()
-        except auth_errors as error:
+        # 刚登录完立刻跑预览时，会话文件可能还没写稳；先重试一次再判定过期，
+        # 否则一次瞬时失败就会让用户刚登录就被退回重新登录。
+        last_error: Exception | None = None
+        for attempt in (1, 2):
+            try:
+                service.authenticate()
+                last_error = None
+                break
+            except connection_errors as error:
+                raise BackendError(str(error)) from error
+            except Exception as error:  # noqa: BLE001 - 含 auth_errors
+                last_error = error
+                if attempt == 1:
+                    time.sleep(1.5)
+        if last_error is not None:
             raise AuthRequiredError(
-                f"会话已过期或不可用，请重新登录：{error}"
-            ) from error
-        except connection_errors as error:
-            raise BackendError(str(error)) from error
-        except Exception as error:  # noqa: BLE001
-            raise AuthRequiredError(
-                f"会话已过期或不可用，请重新登录：{error}"
-            ) from error
+                f"会话已过期或不可用，请重新登录：{last_error}"
+            ) from last_error
     return service
 
 

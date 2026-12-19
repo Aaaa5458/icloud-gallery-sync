@@ -38,6 +38,17 @@ logger = logging.getLogger(__name__)
 
 _JOB_KINDS = {"plan", "sync", "auto"}
 
+#: 判定「这条错误真的意味着会话失效」的关键词，避免误清号。
+_SESSION_ERROR_HINTS = (
+    "会话", "password", "登录", "token", "credential",
+    "401", "unauthorized", "auth", "认证", "凭证", "cookie",
+)
+
+
+def _looks_like_session_error(message: str) -> bool:
+    lowered = (message or "").lower()
+    return any(hint.lower() in lowered for hint in _SESSION_ERROR_HINTS)
+
 
 class SyncController:
     """Runs preview/sync/auto-sync jobs in a background thread."""
@@ -205,8 +216,13 @@ class SyncController:
             logger.info("job %s ended with error: %s", kind, exc)
             with self._lock:
                 self._last_error = str(exc)
-            # 会话失效不该只躺在日志里：直接退回未登录，让用户重新登录
-            if isinstance(exc, AuthRequiredError) and self._on_auth_error is not None:
+            # 只有确属会话/凭证问题才清号；否则一次瞬时错误会把刚建好的
+            # 会话删掉，用户刚登录就被退回重新登录。
+            if (
+                isinstance(exc, AuthRequiredError)
+                and self._on_auth_error is not None
+                and _looks_like_session_error(str(exc))
+            ):
                 try:
                     self._on_auth_error(str(exc))
                 except Exception:  # noqa: BLE001 - 登出失败不能掩盖原错误
@@ -1320,6 +1336,7 @@ function renderStatus(d) {
 
   const pill = $("acct-pill");
   const masked = maskEmail(cfg.apple_id);
+  if (d.stage !== "2fa" && d.stage !== "2sa") twoFactorActive = false;
   if (d.stage === "2fa" || d.stage === "2sa") {
     pill.textContent = "等待验证码";
     pill.className = "pill wait";
@@ -1505,7 +1522,7 @@ async function refresh() {
     renderStatus(d);
     await refreshLogs();
     if (d.stage === "2fa") {
-      showTwoFactor(d);
+      showTwoFactor(d, false);
     } else if (d.stage === "2sa") {
       if (!loginDismissed) $("login-section").hidden = false;
       $("twosa-section").hidden = false;
@@ -1937,7 +1954,7 @@ $("login-button").addEventListener("click", async () => {
       // 索引建好后计数才有值；plan 只读不传输
       call("/api/plan", {}).catch(() => {});
     } else if (data.stage === "2fa") {
-      showTwoFactor(data);
+      showTwoFactor(data, true);
       msg(data.notice || "验证码已发送至受信任设备。", "ok");
     } else if (data.stage === "2sa") {
       $("twosa-section").hidden = false;
@@ -1969,8 +1986,14 @@ const TWO_FACTOR_HINT = {
     + "或在受信任设备上确认后重试。",
 };
 
-// 登录接口返回 2FA 时立即切换到验证码步骤
-function showTwoFactor(data) {
+// 登录接口返回 2FA 时切换到验证码步骤。
+// 只有刚进入等待态才清空并抢焦点：否则 3 秒一次的状态轮询会把用户
+// 正在输入的验证码反复抹掉（真机反馈「输慢了验证码就没了」）。
+let twoFactorActive = false;
+
+function showTwoFactor(data, fresh) {
+  const entering = !twoFactorActive;
+  twoFactorActive = true;
   $("login-section").hidden = false;
   loginDismissed = false;
   $("twofa-section").hidden = false;
@@ -1978,13 +2001,21 @@ function showTwoFactor(data) {
   const method = data && data.method;
   $("twofa-notice").textContent =
     (data && data.notice) || TWO_FACTOR_HINT[method] || TWO_FACTOR_HINT.device;
-  const input = $("twofa-code");
-  input.value = "";
-  input.focus();
+  if (fresh || entering) {
+    const input = $("twofa-code");
+    input.value = "";
+    input.focus();
+  }
 }
 
 $("twofa-submit").addEventListener("click", async () => {
   msg("正在验证…");
+  $("twofa-submit").disabled = true;
+  const startedAt = Date.now();
+  const ticker = setInterval(() => {
+    $("twofa-submit").textContent =
+      "验证中… " + Math.round((Date.now() - startedAt) / 1000) + "s";
+  }, 1000);
   try {
     const data = await call("/api/2fa", {code: $("twofa-code").value});
     if (data.ok) {
@@ -1993,10 +2024,15 @@ $("twofa-submit").addEventListener("click", async () => {
       $("acct-menu").hidden = true;
       msg(data.warning || "登录成功，正在建立云端索引…", data.warning ? "" : "ok");
       // 索引建好后计数才有值；plan 只读不传输
-      call("/api/plan", {}).catch(() => {});
+      msg(data.warning || "登录成功。", data.warning ? "" : "ok");
     }
     refresh();
   } catch (e) { msg(e.message, "error"); }
+  finally {
+    clearInterval(ticker);
+    $("twofa-submit").textContent = "验证并登录";
+    $("twofa-submit").disabled = false;
+  }
 });
 $("twofa-resend").addEventListener("click", async () => {
   try {

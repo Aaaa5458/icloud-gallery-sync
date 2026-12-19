@@ -207,3 +207,27 @@ def test_dir_mkdir_rejects_relative(tmp_path):
 
     with pytest.raises(WebError):
         app.dir_mkdir("relative/path")
+
+
+def test_session_error_gate_distinguishes_real_expiry():
+    """Only genuine session failures may clear the bound account."""
+
+    from igsync.appui import _looks_like_session_error
+
+    # 真正的会话问题：应该清号
+    for message in (
+        "会话已过期或不可用，请重新登录：No password set",
+        "Invalid authentication token",
+        "401 Unauthorized",
+        "登录凭证无效",
+    ):
+        assert _looks_like_session_error(message), message
+
+    # 与会话无关的瞬时错误：不该清号，否则刚登录就被退回
+    for message in (
+        "无法读取本地图片索引：Expecting value: line 1 column 1 (char 0)",
+        "磁盘空间不足",
+        "下载超时",
+        "",
+    ):
+        assert not _looks_like_session_error(message), message
