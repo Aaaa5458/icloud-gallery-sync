@@ -589,332 +589,307 @@ APP_PAGE = r"""<!doctype html>
 <meta name="color-scheme" content="light dark">
 <title>相镜 · iCloud 同步</title>
 <style>
-:root { --bg:#f5f7fb; --card:#ffffff; --text:#0f172a; --muted:#64748b; --line:#e6eaf2;
+/* 4 级字号：metric / title / body / cap —— 全页不再有第五级 */
+:root { --fs-metric:20px; --fs-title:16px; --fs-body:14px; --fs-cap:12px;
+        --bg:#f6f6f7; --card:#fff; --text:#141416; --muted:#75757c;
+        --line:#e6e6e9; --hair:rgba(0,0,0,.09);
         --primary:#2563eb; --ok:#16a34a; --warn:#f59e0b; --danger:#dc2626;
-        --primary-soft:color-mix(in srgb, var(--primary) 10%, transparent);
-        --ok-soft:color-mix(in srgb, var(--ok) 12%, transparent);
-        --warn-soft:color-mix(in srgb, var(--warn) 14%, transparent);
-        --danger-soft:color-mix(in srgb, var(--danger) 10%, transparent);
-        --r:18px; --s1:8px; --s2:12px; --s3:16px; --s4:24px;
-        --shadow:0 1px 2px rgba(15,23,42,.04), 0 4px 16px rgba(15,23,42,.05); }
+        --r-card:16px; --r-ctl:10px; --s1:8px; --s2:12px; --s3:16px; --s4:24px;
+        --shadow:0 1px 2px rgba(0,0,0,.04); }
 @media (prefers-color-scheme: dark) {
-  :root { --bg:#0b1220; --card:#141c2e; --text:#e8edf7; --muted:#94a3b8; --line:#263149;
+  :root { --bg:#0e0e10; --card:#17171a; --text:#f2f2f3; --muted:#98989f;
+          --line:#2a2a2e; --hair:rgba(255,255,255,.10);
           --primary:#60a5fa; --ok:#4ade80; --warn:#fbbf24; --danger:#f87171;
-          --primary-soft:color-mix(in srgb, var(--primary) 16%, transparent);
-          --ok-soft:color-mix(in srgb, var(--ok) 16%, transparent);
-          --warn-soft:color-mix(in srgb, var(--warn) 16%, transparent);
-          --danger-soft:color-mix(in srgb, var(--danger) 16%, transparent);
-          --shadow:0 1px 2px rgba(0,0,0,.3), 0 6px 20px rgba(0,0,0,.25); }
+          --shadow:0 1px 2px rgba(0,0,0,.4); }
 }
 * { box-sizing:border-box; }
-body { margin:0; padding:0 12px 48px; color:var(--text);
-       background:linear-gradient(180deg, var(--bg) 0%, color-mix(in srgb, var(--primary) 4%, var(--bg)) 220px);
-       font:15px/1.55 system-ui,-apple-system,"PingFang SC","Noto Sans SC",sans-serif;
-       -webkit-text-size-adjust:100%; }
-main { max-width:540px; margin:0 auto; }
+html { -webkit-text-size-adjust:100%; }
+body { margin:0; padding:0 0 74px; background:var(--bg); color:var(--text);
+       font:var(--fs-body)/1.55 system-ui,-apple-system,"PingFang SC","Noto Sans SC",sans-serif; }
+main { max-width:560px; margin:0 auto; padding:0 var(--s3); }
+[hidden] { display:none !important; }
 
-/* 顶部品牌栏 */
-header { position:sticky; top:0; z-index:5; display:flex; align-items:center; gap:10px;
-         padding:16px 2px 12px; background:color-mix(in srgb, var(--bg) 88%, transparent);
-         backdrop-filter:blur(8px); }
-header h1 { margin:0; font-size:20px; font-weight:700; letter-spacing:.2px; }
-header .sub { color:var(--muted); font-size:11px; margin-top:2px; }
-header .acct { position:relative; margin-left:auto; }
-header .pill { display:inline-flex; align-items:center; gap:7px; padding:6px 12px;
-               border-radius:99px; font-size:12px; font-weight:600; white-space:nowrap;
-               background:var(--line); color:var(--muted); border:1px solid transparent;
-               cursor:pointer; min-height:34px; font-family:inherit; }
-header .pill::after { content:"▾"; font-size:10px; opacity:.6; }
-header .pill.on { background:var(--ok-soft); color:var(--ok); }
-header .pill.wait { background:var(--warn-soft); color:var(--warn); }
-header .pill .dot { width:7px; height:7px; border-radius:50%; background:currentColor; }
-.acct-menu { position:absolute; right:0; top:calc(100% + 7px); z-index:20; min-width:190px;
-             background:var(--card); border:1px solid var(--line); border-radius:14px;
-             box-shadow:0 8px 28px rgba(15,23,42,.16); overflow:hidden; padding:5px; }
-.acct-head { padding:8px 10px; font-size:12px; color:var(--muted);
-             border-bottom:1px solid var(--line); margin-bottom:4px;
-             font-variant-numeric:tabular-nums; }
-.acct-item { display:block; width:100%; text-align:left; min-height:40px; margin:0;
-             padding:0 10px; background:transparent; color:var(--text); border:0;
-             border-radius:9px; font-weight:500; font-size:14px; }
-.acct-item:hover { background:var(--bg); filter:none; }
+/* ---- 顶部 ---- */
+header { position:sticky; top:0; z-index:30; max-width:560px; margin:0 auto;
+         display:flex; align-items:center; gap:10px; padding:14px var(--s3) 10px;
+         background:color-mix(in srgb, var(--bg) 92%, transparent);
+         backdrop-filter:blur(10px); }
+header h1 { margin:0; font-size:var(--fs-title); font-weight:650; letter-spacing:.2px; }
+header .sub { font-size:var(--fs-cap); color:var(--muted); margin-top:1px; }
+#headline { max-width:560px; margin:0 auto; padding:0 var(--s3) 4px;
+            font-size:var(--fs-cap); color:var(--muted); }
+
+/* 账号胶囊 */
+.acct { position:relative; margin-left:auto; }
+.pill { display:inline-flex; align-items:center; gap:7px; min-height:34px;
+        padding:0 13px; border-radius:99px; border:1px solid var(--line);
+        background:var(--card); color:var(--muted); font:inherit;
+        font-size:var(--fs-cap); font-weight:600; cursor:pointer; }
+.pill::after { content:"▾"; font-size:9px; opacity:.55; }
+.pill.on { color:var(--text); border-color:var(--hair); }
+.pill.wait { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 40%, transparent); }
+.pill .dot { width:7px; height:7px; border-radius:50%; background:var(--ok); }
+.acct-menu { position:absolute; right:0; top:calc(100% + 8px); z-index:40;
+             min-width:200px; padding:5px; background:var(--card);
+             border:1px solid var(--line); border-radius:var(--r-ctl);
+             box-shadow:0 10px 30px rgba(0,0,0,.14); }
+.acct-head { padding:8px 10px; font-size:var(--fs-cap); color:var(--muted);
+             border-bottom:1px solid var(--line); margin-bottom:4px; }
+.acct-item { display:block; width:100%; min-height:40px; padding:0 10px; margin:0;
+             text-align:left; font:inherit; font-size:var(--fs-body);
+             background:transparent; color:var(--text); border:0;
+             border-radius:8px; cursor:pointer; }
+.acct-item:hover { background:var(--bg); }
 .acct-item.danger { color:var(--danger); }
-#headline { margin:0 0 4px; color:var(--muted); font-size:13px; }
 
-h2 { font-size:14px; font-weight:700; margin:0 0 var(--s2); letter-spacing:.2px;
-     display:flex; align-items:center; gap:8px; }
-section { background:var(--card); border:1px solid var(--line); border-radius:var(--r);
-          padding:var(--s3); margin-top:var(--s2); box-shadow:var(--shadow); }
+/* ---- 卡片 ---- */
+section.card { background:var(--card); border:1px solid var(--line);
+               border-radius:var(--r-card); box-shadow:var(--shadow);
+               padding:var(--s3); margin-top:var(--s3); }
+h2.sec { margin:0 0 var(--s2); font-size:var(--fs-title); font-weight:650;
+         display:flex; align-items:center; gap:8px; }
+h3.sub { margin:var(--s3) 0 var(--s1); font-size:var(--fs-cap); font-weight:600;
+         color:var(--muted); letter-spacing:.4px; text-transform:none; }
 p { margin:6px 0; }
-.muted { color:var(--muted); font-size:13px; }
-.hint { color:var(--muted); font-size:12px; line-height:1.6; }
+.muted { color:var(--muted); font-size:var(--fs-cap); }
+.hint { color:var(--muted); font-size:var(--fs-cap); line-height:1.6; }
 
-/* 表单 */
-label { display:block; margin:var(--s2) 0 0; font-size:13px; color:var(--muted); }
-input, select, textarea { width:100%; margin-top:5px; padding:11px 12px; font:inherit;
-       color:var(--text); background:var(--card); border:1px solid var(--line);
-       border-radius:12px; transition:border-color .15s, box-shadow .15s; }
-textarea { min-height:82px; resize:vertical; font-family:ui-monospace,Menlo,Consolas,monospace;
-           font-size:13px; line-height:1.6; }
-input:focus, select:focus, textarea:focus {
-  outline:none; border-color:var(--primary);
-  box-shadow:0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent); }
-input:disabled, select:disabled, textarea:disabled { opacity:.55; background:var(--bg); }
-input.bad { border-color:var(--danger); box-shadow:0 0 0 3px var(--danger-soft); }
-.field-note { font-size:12px; color:var(--muted); margin-top:5px; min-height:1em; }
-.field-note.bad { color:var(--danger); }
-.field-note.warn { color:var(--warn); }
-input[type=number] { font-variant-numeric:tabular-nums; }
-
-/* 按钮层级 */
-.actions { display:flex; flex-wrap:wrap; gap:var(--s1); margin-top:var(--s3); }
-button { display:inline-flex; align-items:center; justify-content:center; min-height:44px;
-         padding:0 18px; font:inherit; font-weight:600; cursor:pointer; border-radius:12px;
-         color:#fff; background:var(--primary); border:1px solid transparent;
-         transition:filter .15s, opacity .15s; }
-button:hover { filter:brightness(1.06); }
-button.secondary { color:var(--text); background:transparent; border-color:var(--line); }
-button.ghost { color:var(--primary); background:var(--primary-soft); border-color:transparent; }
-button.danger { color:var(--danger); background:transparent;
-                border:1px solid color-mix(in srgb, var(--danger) 45%, transparent); }
-button:disabled { opacity:.45; cursor:not-allowed; filter:none; }
-button.block { width:100%; }
-button.busy { background:var(--muted); }
-
-.row { display:flex; gap:10px; }
-.row > * { flex:1; min-width:0; }
-
-/* 状态总览 */
-.grid { display:grid; grid-template-columns:1fr 1fr; gap:var(--s1); }
-.chip { display:flex; flex-direction:column; gap:2px; padding:10px 12px; min-width:0;
-        background:var(--bg); border:1px solid var(--line); border-radius:12px; }
-.chip span { font-size:11px; color:var(--muted); white-space:nowrap; }
-.chip b { font-size:15px; font-weight:700; font-variant-numeric:tabular-nums;
-          white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.chip b.num { font-family:ui-monospace,Menlo,Consolas,monospace; letter-spacing:-.2px; }
-.chip b.small { font-size:13px; font-weight:600; }
+/* ---- 状态：2×2 + 0.5px 分隔线，不套灰卡 ---- */
+.stat-grid { display:grid; grid-template-columns:1fr 1fr; }
+.stat-cell { padding:13px 4px; border-top:.5px solid var(--hair);
+             border-left:.5px solid var(--hair); min-width:0; }
+.stat-cell:nth-child(odd) { border-left:0; padding-left:0; }
+.stat-cell:nth-child(-n+2) { border-top:0; padding-top:2px; }
+.stat-cell .k { font-size:var(--fs-cap); color:var(--muted); }
+.stat-cell .v { font-size:var(--fs-metric); font-weight:650; margin-top:3px;
+                font-variant-numeric:tabular-nums; white-space:nowrap;
+                overflow:hidden; text-overflow:ellipsis; }
+.stat-line { display:flex; flex-wrap:wrap; gap:4px 14px; margin-top:var(--s2);
+             padding-top:11px; border-top:.5px solid var(--hair);
+             font-size:var(--fs-cap); color:var(--muted);
+             font-variant-numeric:tabular-nums; }
+.stat-line b { color:var(--text); font-weight:600; }
 
 /* 徽章 */
-.badge { display:inline-block; padding:3px 10px; border-radius:99px; font-size:12px;
-         font-weight:600; background:var(--line); color:var(--muted); white-space:nowrap; }
-.badge.run { background:var(--primary-soft); color:var(--primary); }
-.badge.err { background:var(--danger-soft); color:var(--danger); }
-.badge.ok { background:var(--ok-soft); color:var(--ok); }
-.badge.wait { background:var(--warn-soft); color:var(--warn); }
+.badge { display:inline-block; padding:2px 9px; border-radius:99px;
+         font-size:var(--fs-cap); font-weight:600; background:var(--line);
+         color:var(--muted); white-space:nowrap; }
+.badge.run { background:color-mix(in srgb, var(--primary) 14%, transparent); color:var(--primary); }
+.badge.err { background:color-mix(in srgb, var(--danger) 12%, transparent); color:var(--danger); }
+.badge.ok { background:color-mix(in srgb, var(--ok) 14%, transparent); color:var(--ok); }
+.badge.wait { background:color-mix(in srgb, var(--warn) 16%, transparent); color:var(--warn); }
 
-/* 进度条 */
-#selfcheck-box { margin:10px 0 0; padding:11px; background:var(--bg);
-  border:1px solid var(--line); border-radius:12px; white-space:pre-wrap;
-  word-break:break-all; font:12px/1.7 ui-monospace,Menlo,Consolas,monospace; }
-#selfcheck-box .bad { color:var(--danger); }
-#progress { margin-top:var(--s2); }
-#progress[hidden] { display:none; }
-#progress .track { height:6px; border-radius:99px; background:var(--line); overflow:hidden; }
-#progress .bar { height:100%; width:0%; border-radius:99px; background:var(--primary);
+/* ---- 进度 ---- */
+#progress { margin-top:var(--s3); }
+#progress .track { height:5px; border-radius:99px; background:var(--line); overflow:hidden; }
+#progress .bar { height:100%; width:0; border-radius:99px; background:var(--primary);
                  transition:width .4s ease; }
 #progress.busy .bar { width:38%; animation:slide 1.6s ease-in-out infinite; }
 @keyframes slide { 0% { margin-left:-38%; } 100% { margin-left:100%; } }
-#progress .p-head, #progress .p-foot {
-  display:flex; justify-content:space-between; gap:10px; align-items:baseline;
-  font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+#progress .p-head, #progress .p-foot { display:flex; justify-content:space-between;
+  gap:10px; font-size:var(--fs-cap); color:var(--muted);
+  font-variant-numeric:tabular-nums; }
 #progress .p-head { margin-bottom:6px; }
-#progress .p-head span:first-child { font-weight:700; color:var(--text); font-size:13px; }
-#progress .p-file { margin-top:6px; font-size:12px; color:var(--muted);
-  font-family:ui-monospace,Menlo,Consolas,monospace;
-  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#progress .p-head span:first-child { color:var(--text); font-weight:650;
+  font-size:var(--fs-body); }
+#progress .p-file { margin-top:6px; font-size:var(--fs-cap); color:var(--muted);
+  font-family:ui-monospace,Menlo,Consolas,monospace; overflow:hidden;
+  text-overflow:ellipsis; white-space:nowrap; }
 #progress .p-foot { margin-top:4px; }
 #progress .p-foot .warn { color:var(--warn); font-weight:600; }
 
-/* 单选项 + 联动说明 */
-.radio-item { display:block; padding:10px 2px; border-bottom:1px dashed var(--line); }
+/* ---- 表单 ---- */
+label { display:block; margin-top:var(--s2); font-size:var(--fs-cap);
+        color:var(--muted); }
+input, select, textarea { width:100%; margin-top:6px; padding:11px 12px;
+  font:inherit; font-size:var(--fs-body); color:var(--text); background:var(--card);
+  border:1px solid var(--line); border-radius:var(--r-ctl); }
+textarea { min-height:76px; resize:vertical; font-family:ui-monospace,Menlo,Consolas,monospace;
+           font-size:var(--fs-cap); line-height:1.7; }
+input:focus, select:focus, textarea:focus { outline:none; border-color:var(--primary);
+  box-shadow:0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
+input:disabled, select:disabled, textarea:disabled { opacity:.5; background:var(--bg); }
+input.bad { border-color:var(--danger); }
+input[type=number] { font-variant-numeric:tabular-nums; }
+.field-note { font-size:var(--fs-cap); color:var(--muted); margin-top:5px; min-height:1em; }
+.field-note.bad { color:var(--danger); }
+.field-note.warn { color:var(--warn); }
+
+/* ---- 按钮：每屏至多 1 个实心主按钮 ---- */
+.actions { display:flex; flex-wrap:wrap; gap:var(--s1); margin-top:var(--s3); }
+button { display:inline-flex; align-items:center; justify-content:center;
+  min-height:44px; padding:0 18px; font:inherit; font-size:var(--fs-body);
+  font-weight:600; border-radius:var(--r-ctl); cursor:pointer;
+  background:transparent; color:var(--text); border:1px solid var(--line); }
+button.primary { background:var(--primary); border-color:var(--primary); color:#fff; }
+button.danger { color:var(--danger); border-color:color-mix(in srgb, var(--danger) 40%, transparent); }
+button:disabled { opacity:.4; cursor:not-allowed; }
+button.busy { background:var(--line); border-color:var(--line); color:var(--muted); }
+button.block { width:100%; }
+.grow { flex:1; }
+
+/* 范围选项：说明缩成一行 */
+.radio-item { padding:11px 0; border-bottom:.5px solid var(--hair); }
 .radio-item:last-of-type { border-bottom:0; }
 .radio-top { display:flex; align-items:center; gap:9px; }
 .radio-top input { width:auto; margin:0; accent-color:var(--primary); }
-.radio-top label { margin:0; font-size:14px; font-weight:600; color:var(--text); cursor:pointer; }
-.radio-desc { margin:3px 0 0 26px; font-size:12px; color:var(--muted); line-height:1.5; }
+.radio-top label { margin:0; font-size:var(--fs-body); font-weight:600;
+                   color:var(--text); cursor:pointer; }
+.radio-desc { margin:3px 0 0 26px; font-size:var(--fs-cap); color:var(--muted);
+              white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 
 /* 开关 */
 .switch { display:flex; align-items:center; justify-content:space-between; gap:10px;
-          margin-top:var(--s2); padding:11px 12px; background:var(--bg);
-          border:1px solid var(--line); border-radius:12px; }
-.switch .txt { font-size:14px; font-weight:600; }
-.switch .sub { font-size:12px; color:var(--muted); font-weight:400; margin-top:2px; }
+          margin-top:var(--s3); padding:12px 0; border-top:.5px solid var(--hair); }
+.switch .txt { font-size:var(--fs-body); font-weight:600; }
+.switch .sub { font-size:var(--fs-cap); color:var(--muted); font-weight:400; margin-top:2px; }
 .switch input { position:absolute; opacity:0; width:0; height:0; }
-.switch .track { position:relative; flex:0 0 auto; width:44px; height:26px; border-radius:99px;
-                 background:var(--line); transition:background .18s; cursor:pointer; }
-.switch .track::after { content:""; position:absolute; top:3px; left:3px; width:20px; height:20px;
-                        border-radius:50%; background:#fff; transition:transform .18s;
-                        box-shadow:0 1px 3px rgba(0,0,0,.3); }
+.switch .track { position:relative; flex:0 0 auto; width:44px; height:26px;
+  border-radius:99px; background:var(--line); transition:background .18s; cursor:pointer; }
+.switch .track::after { content:""; position:absolute; top:3px; left:3px; width:20px;
+  height:20px; border-radius:50%; background:#fff; transition:transform .18s;
+  box-shadow:0 1px 3px rgba(0,0,0,.3); }
 .switch input:checked + .track { background:var(--primary); }
 .switch input:checked + .track::after { transform:translateX(18px); }
-.switch input:focus-visible + .track { outline:3px solid var(--primary-soft); }
 
-/* 快捷路径芯片 */
+/* 快捷路径：灰描边，不用蓝色芯片 */
 .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
-.chipbtn { padding:6px 11px; font-size:12px; font-weight:600; border-radius:99px;
-           color:var(--primary); background:var(--primary-soft); border:1px solid transparent;
-           cursor:pointer; min-height:32px; }
-.chipbtn:hover { filter:brightness(1.05); }
-.chipbtn.on { background:var(--primary); color:#fff; }
+.chipbtn { min-height:32px; padding:0 11px; font-size:var(--fs-cap); font-weight:600;
+  border-radius:99px; background:transparent; color:var(--muted);
+  border:1px solid var(--line); cursor:pointer; }
+.chipbtn.on { background:var(--text); color:var(--card); border-color:var(--text); }
 
-/* 目录校验状态 */
 .dirlist { display:flex; flex-direction:column; gap:6px; margin-top:8px; }
-.dirrow { display:flex; align-items:center; gap:8px; padding:8px 10px; font-size:12px;
-          background:var(--bg); border:1px solid var(--line); border-radius:10px; }
+.dirrow { display:flex; align-items:center; gap:8px; padding:8px 10px;
+  font-size:var(--fs-cap); border:1px solid var(--line); border-radius:8px; }
 .dirrow .p { flex:1; min-width:0; font-family:ui-monospace,Menlo,Consolas,monospace;
-             overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .dirrow .st { flex:0 0 auto; font-weight:600; color:var(--ok); }
 .dirrow.bad .st { color:var(--danger); }
-.dirrow .del { flex:0 0 auto; border:0; background:transparent; color:var(--danger);
-               font-size:15px; padding:0 4px; min-height:auto; }
+.dirrow .del { border:0; background:transparent; color:var(--danger);
+  font-size:15px; padding:0 4px; min-height:auto; cursor:pointer; }
 
-#message { min-height:1.3em; margin:var(--s2) 0 0; font-size:13px; white-space:pre-wrap; }
+/* ---- 日志 ---- */
+#log-box { margin:0; padding:12px; max-height:46vh; overflow:auto; background:#101012;
+  border:1px solid var(--line); border-radius:var(--r-ctl); color:#c9c9cf;
+  font:var(--fs-cap)/1.7 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  white-space:pre-wrap; word-break:break-all; }
+#log-box .INFO { color:#9a9aa2; }
+#log-box .WARN { color:#fbbf24; }
+#log-box .ERROR { color:#f87171; font-weight:600; }
+#log-box .DEBUG { color:#6f6f77; }
+.logbar { display:flex; flex-wrap:wrap; gap:var(--s1); margin-top:10px; }
+.logbar button { min-height:38px; padding:0 13px; font-size:var(--fs-cap); }
+
+#result-box { margin:0; padding:12px; background:var(--card);
+  border:1px solid var(--line); border-radius:var(--r-ctl);
+  font:var(--fs-cap)/1.8 ui-monospace,Menlo,Consolas,monospace;
+  white-space:pre-wrap; word-break:break-word; }
+#result-box.empty { font-family:inherit; color:var(--muted); text-align:center;
+  padding:26px 12px; }
+#result-box .k { color:var(--muted); }
+#selfcheck-box { margin:10px 0 0; padding:11px; background:var(--card);
+  border:1px solid var(--line); border-radius:var(--r-ctl); white-space:pre-wrap;
+  word-break:break-all; font:var(--fs-cap)/1.8 ui-monospace,Menlo,Consolas,monospace; }
+
+#message { min-height:1.2em; margin:var(--s2) 0 0; font-size:var(--fs-cap);
+  white-space:pre-wrap; }
 #message.error { color:var(--danger); }
 #message.ok { color:var(--ok); }
 
-/* 日志 */
-#log-box { margin:0; padding:12px; max-height:300px; overflow:auto; background:#0b1220;
-           border:1px solid var(--line); border-radius:12px; color:#cbd5e1;
-           font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-           white-space:pre-wrap; word-break:break-all; }
-#log-box .INFO { color:#94a3b8; }
-#log-box .WARN { color:#fbbf24; }
-#log-box .ERROR { color:#f87171; font-weight:600; }
-#log-box .DEBUG { color:#64748b; }
-.logbar { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
-.logbar button { min-height:36px; padding:0 13px; font-size:13px; }
+/* ---- 底部导航 ---- */
+.tabbar { position:fixed; left:0; right:0; bottom:0; z-index:30; max-width:560px;
+  margin:0 auto; display:flex; background:var(--card);
+  border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom); }
+.tab { flex:1; min-height:56px; display:flex; flex-direction:column;
+  align-items:center; justify-content:center; gap:3px; border:0; background:transparent;
+  color:var(--muted); font-size:var(--fs-cap); font-weight:600; cursor:pointer;
+  border-radius:0; }
+.tab .ico { font-size:16px; line-height:1; }
+.tab.on { color:var(--text); }
+.tab.on .ico { color:var(--primary); }
 
-#result-box { margin:0; padding:12px; background:var(--bg); border:1px solid var(--line);
-              border-radius:12px; font:13px/1.7 ui-monospace,Menlo,Consolas,monospace;
-              white-space:pre-wrap; word-break:break-word; }
-#result-box.empty { font-family:inherit; color:var(--muted); text-align:center; padding:26px 12px; }
-#result-box .k { color:var(--muted); }
-
-/* 登录卡片折叠 */
-#login-section summary { cursor:pointer; font-size:14px; font-weight:700; list-style:none;
-                         display:flex; align-items:center; gap:8px; }
-#login-section summary::-webkit-details-marker { display:none; }
-#login-section summary::before { content:"▸"; color:var(--muted); transition:transform .15s; }
-#login-section[open] summary::before { transform:rotate(90deg); }
-.sec-title { display:flex; align-items:center; gap:8px; margin-bottom:var(--s2); }
-
-[hidden] { display:none !important; }
-code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
+/* ---- 登录浮层（底部弹层） ---- */
+.sheet { position:fixed; inset:0; z-index:60; display:flex; align-items:flex-end;
+  justify-content:center; background:rgba(0,0,0,.42); }
+.sheet-panel { width:100%; max-width:560px; max-height:92vh; overflow:auto;
+  background:var(--card); border-radius:20px 20px 0 0; padding:var(--s3) var(--s3)
+  calc(var(--s4) + env(safe-area-inset-bottom)); box-shadow:0 -8px 40px rgba(0,0,0,.2);
+  animation:rise .22s ease-out; }
+@keyframes rise { from { transform:translateY(24px); opacity:.6; } to { transform:none; opacity:1; } }
+.sheet-head { display:flex; align-items:center; gap:10px; margin-bottom:var(--s2); }
+.sheet-head h2 { margin:0; font-size:var(--fs-title); font-weight:650; flex:1; }
+.sheet-close { min-height:34px; padding:0 12px; font-size:var(--fs-cap);
+  border-radius:99px; }
 .divider { height:1px; background:var(--line); margin:var(--s3) 0 var(--s1); border:0; }
-@media (max-width:400px) { .grid { grid-template-columns:1fr; } }
+
+@media (max-width:400px) { .stat-cell .v { font-size:18px; } }
 </style>
 </head>
 <body>
+<header>
+  <div>
+    <h1>相镜</h1>
+    <div class="sub">iCloud Gallery Sync</div>
+  </div>
+  <span class="acct">
+    <button type="button" class="pill" id="acct-pill" aria-haspopup="menu"
+            aria-expanded="false">未登录</button>
+    <div class="acct-menu" id="acct-menu" role="menu" hidden>
+      <div class="acct-head" id="acct-head">账号会话：未登录</div>
+      <button type="button" class="acct-item" id="acct-switch"
+              role="menuitem">切换账号</button>
+      <button type="button" class="acct-item danger" id="acct-logout"
+              role="menuitem">退出登录</button>
+    </div>
+  </span>
+</header>
+<p id="headline">正在读取状态…</p>
+
 <main>
-  <header>
-    <div>
-      <h1>相镜</h1>
-      <div class="sub">iCloud Gallery Sync</div>
-    </div>
-    <span class="acct">
-      <button type="button" class="pill" id="acct-pill" aria-haspopup="menu"
-              aria-expanded="false">未登录</button>
-      <div class="acct-menu" id="acct-menu" role="menu" hidden>
-        <div class="acct-head" id="acct-head">账号会话：未登录</div>
-        <button type="button" class="acct-item" id="acct-switch"
-                role="menuitem">切换账号</button>
-        <button type="button" class="acct-item danger" id="acct-logout"
-                role="menuitem">退出登录</button>
-      </div>
-    </span>
-  </header>
-  <p id="headline">正在读取状态…</p>
+  <!-- ================= 概览 ================= -->
+  <section class="card view" id="view-overview">
+    <h2 class="sec">状态 <span class="badge" id="mode-badge">…</span></h2>
 
-  <details id="login-section" hidden open>
-    <summary>登录 Apple 账号</summary>
-    <div style="margin-top:12px">
-      <label>Apple ID
-        <input id="email" type="email" autocomplete="username" inputmode="email"
-               placeholder="you@example.com"></label>
-      <label>密码
-        <input id="password" type="password" autocomplete="current-password"></label>
-      <label>账号区域
-        <select id="region">
-          <option value="auto">自动（默认）</option>
-          <option value="cn">中国大陆（iCloud.com.cn）</option>
-          <option value="global">其他地区</option>
-        </select>
-        <span class="field-note" id="region-note">国区账号请显式选「中国大陆」，否则会话无法复用</span>
-      </label>
-      <div class="actions">
-        <button id="login-button">登录 Apple 账号</button>
-      </div>
-      <p class="hint" style="margin-top:12px">密码只发送到本机 127.0.0.1 的这个页面，仅用于本次
-        Apple 登录，不会写入配置文件、状态库或日志。登录成功后只保存会话 Cookie。</p>
-
-      <div id="twofa-section" hidden>
-        <hr class="divider">
-        <div class="sec-title"><h2 style="margin:0">输入验证码</h2>
-          <span class="badge wait">等待验证码</span></div>
-        <p id="twofa-notice" class="muted"></p>
-        <label>6 位验证码
-          <input id="twofa-code" inputmode="numeric" autocomplete="one-time-code"
-                 maxlength="10" placeholder="123456"></label>
-        <div class="actions">
-          <button id="twofa-submit">验证并登录</button>
-          <button class="secondary" id="twofa-resend">重新发送</button>
-          <button class="secondary" id="twofa-cancel">取消</button>
-        </div>
-      </div>
-
-      <div id="twosa-section" hidden>
-        <hr class="divider">
-        <div class="sec-title"><h2 style="margin:0">两步验证</h2>
-          <span class="badge wait">等待验证码</span></div>
-        <p class="muted">选择接收验证码的受信任设备。</p>
-        <label>受信任设备
-          <select id="twosa-device"></select></label>
-        <div class="actions">
-          <button id="twosa-send">发送验证码</button>
-        </div>
-        <div id="twosa-form" hidden>
-          <label>验证码 <input id="twosa-code" inputmode="numeric" placeholder="123456"></label>
-          <div class="actions">
-            <button id="twosa-submit">验证并登录</button>
-            <button class="secondary" id="twosa-cancel">取消</button>
-          </div>
-        </div>
-      </div>
+    <div class="stat-grid">
+      <div class="stat-cell"><div class="k">云端照片/视频</div>
+        <div class="v" id="s-remote">—</div></div>
+      <div class="stat-cell"><div class="k">本地文件</div>
+        <div class="v" id="s-local">—</div></div>
+      <div class="stat-cell"><div class="k">已去重关联</div>
+        <div class="v" id="s-links">—</div></div>
+      <div class="stat-cell"><div class="k">剩余空间</div>
+        <div class="v" id="s-space">—</div></div>
     </div>
-  </details>
-
-  <section>
-    <h2>同步状态 <span class="badge" id="mode-badge">…</span></h2>
-    <div class="grid">
-      <div class="chip"><span>云端照片/视频</span><b class="num" id="s-remote">—</b></div>
-      <div class="chip"><span>本地文件</span><b class="num" id="s-local">—</b></div>
-      <div class="chip"><span>已去重关联</span><b class="num" id="s-links">—</b></div>
-      <div class="chip"><span>剩余空间</span><b class="num" id="s-space">—</b></div>
-      <div class="chip"><span>上次同步</span><b class="small" id="s-lastsync">…</b></div>
-      <div class="chip"><span>当前任务</span><b class="small" id="s-mode">…</b></div>
+    <div class="stat-line">
+      <span>上次同步 <b id="s-lastsync">从未</b></span>
+      <span>当前任务 <b id="s-mode">空闲</b></span>
     </div>
-    <div class="logbar" style="margin-top:12px">
-      <button type="button" class="secondary" id="btn-selfcheck">环境自检</button>
-      <button type="button" class="secondary" id="btn-diag">复制诊断信息</button>
-    </div>
-    <pre id="selfcheck-box" hidden></pre>
 
     <div id="progress" hidden>
-      <div class="p-head">
-        <span id="progress-text">准备中…</span>
-        <span id="progress-count"></span>
-      </div>
+      <div class="p-head"><span id="progress-text">准备中…</span>
+        <span id="progress-count"></span></div>
       <div class="track"><div class="bar" id="progress-bar"></div></div>
       <div class="p-file" id="progress-file"></div>
-      <div class="p-foot">
-        <span id="progress-rate"></span>
-        <span id="progress-retry"></span>
-      </div>
+      <div class="p-foot"><span id="progress-rate"></span>
+        <span id="progress-retry"></span></div>
     </div>
+
+    <div class="actions">
+      <button type="button" class="primary grow" id="btn-sync">同步一次</button>
+      <button type="button" id="btn-plan">预览（不传输）</button>
+    </div>
+    <p class="muted" id="gate-hint" hidden>请先登录 Apple 账号</p>
+    <p id="message" role="status"></p>
+
+    <h3 class="sub">上次结果</h3>
+    <pre id="result-box" class="empty">尚无同步记录<br>登录后点击「同步一次」开始</pre>
   </section>
 
-  <section>
-    <h2>同步范围</h2>
+  <!-- ================= 同步设置 ================= -->
+  <section class="card view" id="view-settings" hidden>
+    <h2 class="sec">同步设置</h2>
+
     <div class="radio-item">
       <div class="radio-top">
         <input type="radio" name="scope" id="scope-all" value="all">
@@ -943,21 +918,22 @@ code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
       </div>
       <p class="radio-desc">仅备份手机相册，不拉取云端</p>
     </div>
+    <p id="scope-warn" class="field-note bad" hidden></p>
 
-    <div class="row" style="margin-top:12px">
+    <div class="row" style="margin-top:4px">
       <div>
         <label>最近天数
-          <input id="cfg-days" type="number" min="1" step="1" inputmode="numeric" placeholder="30"></label>
+          <input id="cfg-days" type="number" min="1" step="1" inputmode="numeric"
+                 placeholder="30"></label>
         <div class="field-note" id="days-note">仅「最近 N 天」模式生效</div>
       </div>
       <div>
         <label>保留空间 (MiB)
-          <input id="cfg-free" type="number" min="0" step="64" inputmode="numeric" placeholder="2048"></label>
-        <div class="field-note" id="free-note">不低于 2048</div>
+          <input id="cfg-free" type="number" min="0" step="64" inputmode="numeric"
+                 placeholder="2048"></label>
+        <div class="field-note" id="free-note">不得低于 2048</div>
       </div>
     </div>
-
-    <p id="scope-warn" class="field-note bad" hidden></p>
 
     <div class="switch">
       <div>
@@ -966,25 +942,21 @@ code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
       </div>
       <input type="checkbox" id="cfg-auto"><label class="track" for="cfg-auto"></label>
     </div>
-  </section>
 
-  <section>
-    <h2>目录</h2>
-    <label>iCloud 下载目录</label>
+    <h3 class="sub">下载目录</h3>
     <div class="row" style="align-items:center">
       <input id="cfg-mirror" placeholder="/sdcard/Pictures/iCloud" style="margin-top:0">
       <div style="flex:0 0 auto">
-        <button type="button" class="secondary" id="btn-pickdir"
-                style="margin:0;min-height:44px">选择</button>
+        <button type="button" id="btn-pickdir" style="min-height:44px">选择</button>
       </div>
     </div>
     <div class="field-note" id="mirror-note">下载的云端文件存放位置</div>
     <div class="actions" id="mkdir-actions" hidden>
-      <button type="button" class="ghost" id="btn-mkdir">创建该目录</button>
+      <button type="button" id="btn-mkdir">创建该目录</button>
     </div>
 
-    <label style="margin-top:16px">要上传的本地目录
-      <textarea id="cfg-uploads" placeholder="/sdcard/DCIM/Camera"></textarea></label>
+    <h3 class="sub">上传目录</h3>
+    <textarea id="cfg-uploads" placeholder="/sdcard/DCIM/Camera"></textarea>
     <div class="field-note" id="uploads-note">每行一个路径</div>
     <div class="chips">
       <button type="button" class="chipbtn" data-dir="/sdcard/DCIM/Camera">相机</button>
@@ -995,34 +967,106 @@ code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
       <button type="button" class="chipbtn" data-dir="/sdcard/Download">下载</button>
     </div>
     <div class="dirlist" id="dirlist"></div>
-  </section>
 
-  <section>
-    <h2>操作</h2>
-    <p class="muted" id="gate-hint" hidden>请先登录 Apple 账号</p>
     <div class="actions">
-      <button id="btn-sync">同步一次</button>
-      <button class="secondary" id="btn-plan">预览（不传输）</button>
-      <button class="ghost" id="btn-auto">开始自动同步</button>
-      <button class="secondary" id="btn-save">保存设置</button>
+      <button type="button" class="primary grow" id="btn-save">保存设置</button>
+      <button type="button" id="btn-auto">开始自动同步</button>
     </div>
-    <p id="message" role="status"></p>
   </section>
 
-  <section>
-    <h2>上次结果</h2>
-    <pre id="result-box" class="empty">尚无同步记录<br>登录后点击「同步一次」开始</pre>
-  </section>
-
-  <section>
-    <h2>日志</h2>
+  <!-- ================= 日志 ================= -->
+  <section class="card view" id="view-logs" hidden>
+    <h2 class="sec">日志</h2>
     <pre id="log-box">…</pre>
     <div class="logbar">
-      <button class="secondary" id="btn-clearlog">清空显示（不影响日志文件）</button>
-      <button class="secondary" id="btn-copylog">复制脱敏日志</button>
+      <button type="button" id="btn-clearlog">清空显示（不影响日志文件）</button>
+      <button type="button" id="btn-copylog">复制脱敏日志</button>
+      <button type="button" id="btn-selfcheck">环境自检</button>
+      <button type="button" id="btn-diag">复制诊断信息</button>
     </div>
+    <pre id="selfcheck-box" hidden></pre>
   </section>
 </main>
+
+<!-- ================= 底部导航 ================= -->
+<nav class="tabbar">
+  <button type="button" class="tab on" data-view="view-overview">
+    <span class="ico">◎</span><span>概览</span></button>
+  <button type="button" class="tab" data-view="view-settings">
+    <span class="ico">⚙</span><span>同步设置</span></button>
+  <button type="button" class="tab" data-view="view-logs">
+    <span class="ico">≡</span><span>日志</span></button>
+</nav>
+
+<!-- ================= 登录浮层 ================= -->
+<div id="login-section" class="sheet" hidden>
+  <div class="sheet-panel">
+    <div class="sheet-head">
+      <h2>登录 Apple 账号</h2>
+      <button type="button" class="sheet-close" id="login-close">关闭</button>
+    </div>
+
+    <label>Apple ID
+      <input id="email" type="email" autocomplete="username" inputmode="email"
+             placeholder="you@example.com"></label>
+    <label>密码
+      <input id="password" type="password" autocomplete="current-password"></label>
+    <label>账号区域
+      <select id="region">
+        <option value="auto">自动（默认）</option>
+        <option value="cn">中国大陆（iCloud.com.cn）</option>
+        <option value="global">其他地区</option>
+      </select>
+      <span class="field-note" id="region-note">国区账号请显式选「中国大陆」，否则会话无法复用</span>
+    </label>
+
+    <div class="actions">
+      <button type="button" class="primary block" id="login-button">登录</button>
+    </div>
+
+    <p class="hint" style="margin-top:12px">密码只发送到本机 127.0.0.1 的这个页面，
+      仅用于本次 Apple 登录，不会写入配置文件、状态库或日志。
+      登录成功后只保存会话 Cookie。</p>
+
+    <div id="twofa-section" hidden>
+      <hr class="divider">
+      <div class="sheet-head">
+        <h2 style="font-size:var(--fs-body)">输入验证码</h2>
+        <span class="badge wait">等待验证码</span>
+      </div>
+      <p id="twofa-notice" class="muted"></p>
+      <label>6 位验证码
+        <input id="twofa-code" inputmode="numeric" autocomplete="one-time-code"
+               maxlength="10" placeholder="123456"></label>
+      <div class="actions">
+        <button type="button" class="primary grow" id="twofa-submit">验证并登录</button>
+        <button type="button" id="twofa-resend">重新发送</button>
+        <button type="button" id="twofa-cancel">取消</button>
+      </div>
+    </div>
+
+    <div id="twosa-section" hidden>
+      <hr class="divider">
+      <div class="sheet-head">
+        <h2 style="font-size:var(--fs-body)">两步验证</h2>
+        <span class="badge wait">等待验证码</span>
+      </div>
+      <p class="muted">选择接收验证码的受信任设备。</p>
+      <label>受信任设备
+        <select id="twosa-device"></select></label>
+      <div class="actions">
+        <button type="button" id="twosa-send">发送验证码</button>
+      </div>
+      <div id="twosa-form" hidden>
+        <label>验证码 <input id="twosa-code" inputmode="numeric" placeholder="123456"></label>
+        <div class="actions">
+          <button type="button" class="primary grow" id="twosa-submit">验证并登录</button>
+          <button type="button" id="twosa-cancel">取消</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
 <script>
 const $ = (id) => document.getElementById(id);
 const msg = (text, kind) => {
@@ -1345,11 +1389,11 @@ async function refresh() {
     renderStatus(d);
     await refreshLogs();
     if (d.stage === "2fa") {
-      $("login-section").hidden = false;
+      if (!loginDismissed) $("login-section").hidden = false;
       $("twofa-section").hidden = false;
       $("twofa-notice").textContent = d.notice || "";
     } else if (d.stage === "2sa") {
-      $("login-section").hidden = false;
+      if (!loginDismissed) $("login-section").hidden = false;
       $("twosa-section").hidden = false;
       const sel = $("twosa-device");
       sel.textContent = "";
@@ -1531,16 +1575,51 @@ $("btn-diag").addEventListener("click", async () => {
   }
 });
 
-// 右上角账号入口：未登录展开登录卡；等待验证码聚焦验证码；已登录弹账号菜单
+// ---- 登录浮层（独立弹层，不再页内展开） -------------------------
+let loginDismissed = false;
+
+function openLoginSheet() {
+  $("login-section").hidden = false;
+  loginDismissed = false;
+}
+
+function closeLoginSheet() {
+  $("login-section").hidden = true;
+  loginDismissed = true;
+}
+
+$("login-close").addEventListener("click", closeLoginSheet);
+// 点遮罩关闭
+$("login-section").addEventListener("click", (event) => {
+  if (event.target === $("login-section")) closeLoginSheet();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !$("login-section").hidden) closeLoginSheet();
+});
+
+// ---- 底部导航：三视图切换 ---------------------------------------
+document.querySelectorAll(".tab").forEach((tab) => {
+  tab.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach((item) => {
+      item.classList.toggle("on", item === tab);
+    });
+    const wanted = tab.dataset.view;
+    document.querySelectorAll(".view").forEach((view) => {
+      view.hidden = view.id !== wanted;
+    });
+    window.scrollTo({top: 0});
+  });
+});
+
+// 右上角账号入口：未登录打开登录浮层；等待验证码聚焦验证码；已登录弹账号菜单
 $("acct-pill").addEventListener("click", (event) => {
   event.stopPropagation();
   const data = statusData || {};
   if (data.stage === "2fa" || data.stage === "2sa") {
     const target = data.stage === "2fa" ? $("twofa-code") : $("twosa-device");
-    $("login-section").hidden = false;
-    $("login-section").open = true;
+    loginDismissed = false;
+    openLoginSheet();
     if (target) target.focus();
-    $("login-section").scrollIntoView({behavior: "smooth", block: "center"});
     return;
   }
   if (data.session_exists) {
@@ -1549,11 +1628,9 @@ $("acct-pill").addEventListener("click", (event) => {
     $("acct-pill").setAttribute("aria-expanded", String(!menu.hidden));
     return;
   }
-  const sec = $("login-section");
-  sec.hidden = false;
-  sec.open = true;
+  loginDismissed = false;
+  openLoginSheet();
   $("email").focus();
-  sec.scrollIntoView({behavior: "smooth", block: "center"});
 });
 
 $("acct-menu").addEventListener("click", (event) => event.stopPropagation());
@@ -1564,13 +1641,11 @@ document.addEventListener("click", () => {
 
 $("acct-switch").addEventListener("click", () => {
   $("acct-menu").hidden = true;
-  const sec = $("login-section");
-  sec.hidden = false;
-  sec.open = true;
+  loginDismissed = false;
   $("email").value = "";
   $("password").value = "";
+  openLoginSheet();
   $("email").focus();
-  sec.scrollIntoView({behavior: "smooth", block: "center"});
 });
 
 // 单选范围联动
