@@ -1300,9 +1300,15 @@ function renderStatus(d) {
   $("acct-switch").disabled = !logged;
   $("acct-logout").disabled = !logged;
 
-  if (!logged) $("headline").textContent = "先登录 Apple 账号，再设置同步范围。";
-  else if (d.busy) $("headline").textContent = "正在运行：" + (modeNames[d.mode] || d.mode) + "…";
-  else $("headline").textContent = "已登录。可以预览、同步一次，或开始自动同步。";
+  if (d.stage === "2fa" || d.stage === "2sa") {
+    $("headline").textContent = "等待验证码，输入后即可完成登录。";
+  } else if (!logged) {
+    $("headline").textContent = "先登录 Apple 账号，再设置同步范围。";
+  } else if (d.busy) {
+    $("headline").textContent = "正在运行：" + (modeNames[d.mode] || d.mode) + "…";
+  } else {
+    $("headline").textContent = "已登录。可以预览、同步一次，或开始自动同步。";
+  }
 
   if (!document.activeElement || !document.activeElement.matches("input,textarea,select")) {
     $("cfg-mirror").value = cfg.mirror_dir || "";

@@ -173,3 +173,57 @@ def test_2fa_notice_never_blank(tmp_path, monkeypatch):
         result = app.login("a@example.com", "pw", "global")
         assert result["stage"] == "2fa", method
         assert (result["notice"] or "").strip(), method
+
+
+def test_login_does_not_block_on_code_dispatch(tmp_path, monkeypatch):
+    """The 2FA response must not wait for the resend round trip."""
+
+    created: list[dict] = []
+
+    class _NoRunThread:
+        def __init__(self, **kwargs):
+            created.append(kwargs)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(webui.threading, "Thread", _NoRunThread)
+
+    api = _FakeApi()
+    app = _app_for(tmp_path, monkeypatch, api)
+
+    result = app.login("new@example.com", "password", "global")
+
+    assert result["stage"] == "2fa"
+    assert created and created[0]["name"] == "igsync-2fa-dispatch"
+    # 响应已经回来，但补发还没跑
+    assert api.requested == 0
+
+
+def test_partial_login_is_not_reported_as_logged_in(tmp_path):
+    """Cookies appear at the password step; that is not a finished login."""
+
+    from dataclasses import replace as _replace
+    from pathlib import Path as _Path
+
+    config_path = tmp_path / "config.json"
+    config = Config(
+        apple_id="",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        region="global",
+    )
+    save_config(config, str(config_path))
+    app = webui.LoginWebApp(load_config(str(config_path)), str(config_path))
+
+    cookie_dir = _Path(app.config.cookie_dir)
+    cookie_dir.mkdir(parents=True, exist_ok=True)
+    (cookie_dir / "pending.cookiejar").write_text("", encoding="utf-8")
+
+    # 只有 Cookie、没有完成登录 —— 不该显示已登录，更不该能退出
+    assert app.status()["session_exists"] is False
+
+    app.config = _replace(app.config, apple_id="me@example.com")
+    assert app.status()["session_exists"] is True

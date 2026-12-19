@@ -121,7 +121,10 @@ class LoginWebApp:
                 "devices": self._device_names() if self.stage == "2sa" else [],
                 "code_sent": self.sent_device_index is not None,
                 "pending_email": self.pending_email,
-                "session_exists": _session_exists(self.config.cookie_dir),
+                # 密码验证阶段就会写 Cookie，仅凭文件存在会把「等验证码」
+                # 误判成已登录，于是没登录也能点「退出登录」。
+                "session_exists": bool(self.config.apple_id)
+                and _session_exists(self.config.cookie_dir),
                 "last_success": self.last_success,
                 "counts": counts,
             }
@@ -224,20 +227,26 @@ class LoginWebApp:
                         "notice": self.notice}
             if getattr(api, "requires_2fa", False):
                 method = self._two_factor_method(api)
-                # 验证码可能已经发出（Apple 在认证阶段就会投递）。此后任何失败
-                # 都必须保留等待态，否则前端拿不到 stage，页面就不会出现输入框。
-                try:
-                    self._request_two_factor(api)
-                    notice = (
-                        self._notice_from_api(api)
-                        or _DEFAULT_2FA_NOTICE.get(method)
-                        or "验证码已发送至受信任设备。"
-                    )
-                except WebError as error:
-                    notice = str(error)
                 self.api = api
                 self.stage = "2fa"
-                self.notice = notice
+                # 安全密钥无法用 6 位码完成，优先给出明确引导而不是「已发送」
+                api_notice = (
+                    None if method == "security_key"
+                    else self._notice_from_api(api)
+                )
+                self.notice = (
+                    api_notice
+                    or _DEFAULT_2FA_NOTICE.get(method)
+                    or "验证码已发送至受信任设备。"
+                )
+                # 认证阶段 Apple 往往已经投递过验证码。补发不再同步等待——
+                # 那是用户「验证码都出来了界面还没到」的直接原因。
+                threading.Thread(
+                    target=self._dispatch_two_factor,
+                    args=(api,),
+                    daemon=True,
+                    name="igsync-2fa-dispatch",
+                ).start()
                 return {
                     "ok": False, "stage": "2fa", "notice": self.notice,
                     "method": method,
@@ -261,6 +270,14 @@ class LoginWebApp:
                 except Exception as error:  # noqa: BLE001
                     logger.info("trust_session failed after 2FA: %s", error)
             return self._finish(api)
+
+    def _dispatch_two_factor(self, api: Any) -> None:
+        """Best-effort resend; never blocks the response the user is waiting for."""
+
+        try:
+            api.request_2fa_code()
+        except Exception as error:  # noqa: BLE001 - 重新发送按钮可重试
+            logger.info("background 2FA dispatch failed: %s", error)
 
     def resend_2fa(self) -> dict[str, Any]:
         with self.lock:

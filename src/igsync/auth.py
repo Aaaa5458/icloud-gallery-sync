@@ -28,7 +28,7 @@ def _auth_exceptions():
 #: pyicloud 把 timeout 默认成 None，也就是无限等待。任何一个 Apple 端点
 #: 卡住，`/api/login` 就永远不会返回，前端会一直停在「正在登录」，
 #: 验证码输入框也就永远出不来。这里给所有出站请求兜一个上限。
-REQUEST_TIMEOUT = (15.0, 60.0)
+REQUEST_TIMEOUT = (10.0, 40.0)
 
 
 def apply_request_timeout(service: Any, timeout: tuple[float, float] = REQUEST_TIMEOUT) -> None:
