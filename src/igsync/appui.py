@@ -708,17 +708,21 @@ try {
         --bg:#f6f6f7; --card:#fff; --text:#141416; --muted:#75757c;
         --line:#e6e6e9; --hair:rgba(0,0,0,.09);
         --primary:#2563eb; --ok:#16a34a; --warn:#f59e0b; --danger:#dc2626;
-        --r-card:16px; --r-ctl:10px; --s1:8px; --s2:12px; --s3:16px; --s4:24px;
+        --r-card:16px; --r-ctl:12px; --s1:8px; --s2:12px; --s3:16px; --s4:24px;
         --shadow:0 1px 2px rgba(0,0,0,.04); }
-:root[data-theme="dark"] { --bg:#0e0e10; --card:#17171a; --text:#f2f2f3;
-  --muted:#98989f; --line:#2a2a2e; --hair:rgba(255,255,255,.10);
-  --primary:#60a5fa; --ok:#4ade80; --warn:#fbbf24; --danger:#f87171;
-  --shadow:0 1px 2px rgba(0,0,0,.4); }
+/* 深色用蓝灰而非纯黑：纯黑高对比对畏光/暗光不友好（低对比模式研究）。
+   深度用「色调叠加」表示而非阴影 —— 阴影在深色里几乎不可见，是渲染假象。 */
+:root[data-theme="dark"] { --bg:#131418; --card:#1c1d23; --card2:#232430;
+  --text:#e9eaee; --muted:#9a9aa4; --line:#2c2d35; --hair:rgba(255,255,255,.11);
+  --primary:#7cb0f6; --ok:#5fd695; --warn:#f2c14e; --danger:#f27979;
+  --shadow:0 1px 2px rgba(0,0,0,.28); }
+:root[data-theme="dark"] .card, :root[data-theme="dark"] section.card {
+  box-shadow:none; border-color:var(--line); }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) { --bg:#0e0e10; --card:#17171a;
-    --text:#f2f2f3; --muted:#98989f; --line:#2a2a2e;
-    --hair:rgba(255,255,255,.10); --primary:#60a5fa; --ok:#4ade80;
-    --warn:#fbbf24; --danger:#f87171; --shadow:0 1px 2px rgba(0,0,0,.4); }
+  :root:not([data-theme="light"]) { --bg:#131418; --card:#1c1d23;
+    --card2:#232430; --text:#e9eaee; --muted:#9a9aa4; --line:#2c2d35;
+    --hair:rgba(255,255,255,.11); --primary:#7cb0f6; --ok:#5fd695;
+    --warn:#f2c14e; --danger:#f27979; --shadow:0 1px 2px rgba(0,0,0,.28); }
 }
 * { box-sizing:border-box; }
 html { -webkit-text-size-adjust:100%; }
@@ -767,7 +771,11 @@ header .sub { font-size:var(--fs-cap); color:var(--muted); margin-top:1px; }
 /* ---- 卡片 ---- */
 section.card { background:var(--card); border:1px solid var(--line);
                border-radius:var(--r-card); box-shadow:var(--shadow);
-               padding:var(--s3); margin-top:var(--s3); }
+               padding:var(--s3); margin-top:var(--s3);
+               transition:box-shadow .18s ease, border-color .18s ease; }
+@media (hover:hover) {
+  section.card:hover { border-color:color-mix(in srgb, var(--primary) 22%, var(--line)); }
+}
 h2.sec { margin:0 0 var(--s2); font-size:var(--fs-title); font-weight:650;
          display:flex; align-items:center; gap:8px; }
 h3.sub { margin:var(--s3) 0 var(--s1); font-size:var(--fs-cap); font-weight:600;
@@ -783,8 +791,9 @@ p { margin:6px 0; }
 .stat-cell:nth-child(odd) { border-left:0; padding-left:0; }
 .stat-cell:nth-child(-n+2) { border-top:0; padding-top:2px; }
 .stat-cell .k { font-size:var(--fs-cap); color:var(--muted); }
-.stat-cell .v { font-size:var(--fs-metric); font-weight:650; margin-top:3px;
-                font-variant-numeric:tabular-nums; white-space:nowrap; }
+.stat-cell .v { font-size:var(--fs-metric); font-weight:640; margin-top:3px;
+                font-variant-numeric:tabular-nums; white-space:nowrap;
+                letter-spacing:-.2px; }
 .stat-cell .v.tight { font-size:16px; letter-spacing:-.2px; }
 .stat-cell .breakdown { margin-top:4px; color:var(--muted); font-weight:400;
   font-size:var(--fs-cap); }
@@ -832,6 +841,14 @@ textarea { min-height:76px; resize:vertical; font-family:ui-monospace,Menlo,Cons
            font-size:var(--fs-cap); line-height:1.7; }
 input:focus, select:focus, textarea:focus { outline:none; border-color:var(--primary);
   box-shadow:0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent); }
+/* 键盘可达：焦点环用 primary 描边，不靠阴影（深色里阴影不可见） */
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline:2px solid var(--primary); outline-offset:2px; border-radius:var(--r-ctl); }
+:where(button, .pill, .chipbtn):focus:not(:focus-visible) { outline:none; }
+/* 触摸状态层（M3）：按压轻微收拢，松开回弹 */
+button:active:not(:disabled), .chipbtn:active { transform:scale(.975); }
+button, .chipbtn { transition:transform .12s ease, background .15s ease,
+  border-color .15s ease, color .15s ease; }
 input:disabled, select:disabled, textarea:disabled { opacity:.5; background:var(--bg); }
 input.bad { border-color:var(--danger); }
 input[type=number] { font-variant-numeric:tabular-nums; }
