@@ -2,6 +2,54 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.2.20 — 2026-12-20
+
+### 一、421 不再一律归因「高级数据保护」
+
+**问题**：421 / Missing X-APPLE-WEBAUTH-TOKEN 被硬编码成
+「可能开启了高级数据保护」——用户**根本没开 ADP**，提示纯属误导。
+
+**修复**：
+
+- **中性文案**：「照片库访问受限（421），可能原因：Web 会话未建立完整、
+  账号分区不匹配、或 iCloud 网页访问开关未开启。
+  请点重试，并查看日志中的 cookie 诊断。」
+- **只有命中 ADP 特征**（`private db`、`advanced data protection`、
+  `pcs access` 等）**才**提示高级数据保护；
+- 新增测试锁定这个分流：普通 421 文案里**不能出现**「高级数据保护」，
+  带 ADP 特征的才出现。
+
+### 二、421 根因诊断与分区端点
+
+1. **登录/2FA 后打印 cookie 键名与域**（0.2.19 已有，保留）——
+   确认三个关键 cookie 是否真的存在；
+2. **分区端点**：查证 `_setup_endpoints()` 只在初始化时按区域选一次
+   `setup.icloud.com` 或 `setup.icloud.com.cn`，**pyicloud 完全没有分片处理**；
+   `connect()` 发现缺 webauth cookie 时会**把 setup 端点在 .com / .cn
+   之间切换一次**，切换后 cookie 若出现就沿用——
+   账号分区不匹配（auto 选错主机）是 421 的常见根因，现在能自愈；
+3. **2SA/2FA 状态**：`connect()` 在碰照片接口前检查 `requires_2sa`，
+   不会带着未完成的二次验证去请求；
+4. **诊断字段**：`/api/status` 新增 `setup_endpoint`（当前使用的端点）、
+   `endpoint_switched`（是否触发分区切换）、`requires_2sa`，
+   连同 `cookies`（逐键布尔 + 域 + 数量）与 `adp_suspected`，
+   一次状态调用即可判断分区问题；
+5. **保留登录态**：421 / 缺 token 一律 `BackendError`，
+   只有真 401 / `Invalid authentication token` 才要求重新登录。
+
+### 校验
+
+- **79 个离线测试全部通过**，`ruff` 无告警；
+- 测试锁定：普通 421 → 中性 `BackendError`（无「高级数据保护」字样）、
+  ADP 特征 → ADP 文案、真 401 → `AuthRequiredError(RELOGIN_REQUIRED)`、
+  无关异常原样返回；
+- 冒烟确认 `cookies` / `setup_endpoint` / `endpoint_switched` /
+  `requires_2sa` / `adp_suspected` 均在状态里。
+
+### 版本说明
+
+**0.3.0 仍保留给「自动同步子开关 + WorkManager」**，本版为 0.2.20。
+
 ## 0.2.19 — 2026-12-20
 
 ### P0：缺 webauth token 不再把用户退登录
