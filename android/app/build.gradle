@@ -3,16 +3,17 @@ plugins {
     id "com.chaquo.python"
 }
 
-// The sync engine lives in ../src/igsync so the desktop CLI and the app share
-// one implementation. Copy it into the build tree so Chaquopy packages it as
-// the `igsync` Python package.
-def generatedPython = layout.buildDirectory.dir("generated/python").get().asFile
-
-tasks.register("copyIgsyncSources", Copy) {
-    from rootProject.file("src/igsync")
+// The sync engine lives one level above android/, so the desktop CLI and the
+// app share one implementation. Copy it into the build tree as the `igsync`
+// Python package; only .py files, never __pycache__ or egg-info.
+def engineSrc = new File(rootProject.projectDir, "../src/igsync")
+def generatedPython = new File(layout.buildDirectory.get().asFile, "generated/python")
+copy {
+    from(engineSrc) {
+        include "**/*.py"
+    }
     into new File(generatedPython, "igsync")
 }
-preBuild.dependsOn("copyIgsyncSources")
 
 // Release signing: android/keystore.properties (git-ignored) points at the
 // release keystore. Without it the release build falls back to debug signing.
@@ -67,7 +68,7 @@ android {
 
 chaquopy {
     defaultConfig {
-        version "3.12"
+        version = "3.12"
         buildPython "python3"
 
         pip {
@@ -81,7 +82,7 @@ chaquopy {
 
     sourceSets {
         getByName("main") {
-            setSrcDirs(["src/main/python", generatedPython.absolutePath])
+            srcDir generatedPython.absolutePath
         }
     }
 }

@@ -109,3 +109,16 @@ igsync init --min-free-mb 1024          # 至少给磁盘留 1 GiB
 - Live Photo 下载为主图 + 视频两个文件，不生成 Android 动态照片；
 - 删除不传播：本地删除不删 iCloud，iCloud 删除不删本地；
 - Android 媒体索引由系统决定，个别机型入库稍慢。
+
+## 从源码构建 APK（开发者）
+
+```bash
+# 需要 JDK 17、Android SDK（platform 35、build-tools 34）、Python 3.12
+cd android
+gradle assembleRelease        # 或 assembleDebug
+```
+
+- Chaquopy 会在构建时把 `src/igsync` 复制进 Python 包，并按
+  `app/requirements-app.txt`（`--no-deps` + `app/wheels/`）安装依赖；
+- `android/keystore.properties`（不入库）指向发布签名密钥；缺失时退回 debug 签名；
+- 产物在 `app/build/outputs/apk/release/`。
