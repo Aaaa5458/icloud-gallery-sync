@@ -252,10 +252,19 @@ class AppWebApp(LoginWebApp):
     """LoginWebApp plus config editing, job control and live status."""
 
     def __init__(
-        self, config: Config, config_path: str, *, media_scanner_factory=None
+        self,
+        config: Config,
+        config_path: str,
+        *,
+        media_scanner_factory=None,
+        on_auto_schedule=None,
+        on_auto_cancel=None,
     ) -> None:
         super().__init__(config, config_path)
         self.session_notice: str | None = None
+        # WorkManager 调度钩子（Android 侧注入）；桌面/测试留空即不调度
+        self._on_auto_schedule = on_auto_schedule
+        self._on_auto_cancel = on_auto_cancel
         self.controller = SyncController(
             config_path,
             backend_factory=lambda cfg: PyiCloudBackend(
@@ -264,6 +273,20 @@ class AppWebApp(LoginWebApp):
             media_scanner_factory=media_scanner_factory,
             on_auth_error=self._expire_session,
         )
+
+    def _sync_auto_schedule(self) -> None:
+        """按当前子开关注册/更新 WorkManager 周期任务。"""
+
+        hook = self._on_auto_schedule
+        if hook is None:
+            return
+        try:
+            if self.config.auto_sync:
+                hook(self.config.auto_interval_hours, self.config.auto_wifi_only)
+            elif self._on_auto_cancel is not None:
+                self._on_auto_cancel()
+        except Exception as error:  # noqa: BLE001
+            logger.info("auto schedule sync failed: %s", error)
 
     def _cookie_report(self, config) -> dict:
         """只输出布尔与键名/域，绝不输出 cookie 值。
@@ -528,6 +551,7 @@ class AppWebApp(LoginWebApp):
         except SyncError as exc:
             raise WebError(str(exc)) from exc
         self.config = load_config(self.config_path)
+        self._sync_auto_schedule()
         return self.status()
 
     # ---- jobs ---------------------------------------------------------
@@ -538,6 +562,12 @@ class AppWebApp(LoginWebApp):
         return self.controller.stop()
 
     def logout(self) -> dict[str, Any]:
+        # 注销登录要一并注销周期任务，否则下次 tick 还会拉起同步
+        if self._on_auto_cancel is not None:
+            try:
+                self._on_auto_cancel()
+            except Exception as error:  # noqa: BLE001
+                logger.info("auto cancel on logout failed: %s", error)
         removed = 0
         directory = Path(self.config.cookie_dir)
         if directory.is_dir():
@@ -673,12 +703,18 @@ class AppWebServer:
         *,
         port: int = 8787,
         media_scanner_factory=None,
+        on_auto_schedule=None,
+        on_auto_cancel=None,
     ) -> None:
         self.config = config
         self.config_path = config_path
         self.port = port
         self.app = AppWebApp(
-            config, config_path, media_scanner_factory=media_scanner_factory
+            config,
+            config_path,
+            media_scanner_factory=media_scanner_factory,
+            on_auto_schedule=on_auto_schedule,
+            on_auto_cancel=on_auto_cancel,
         )
         self.httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None

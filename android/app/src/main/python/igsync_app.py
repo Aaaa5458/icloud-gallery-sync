@@ -67,6 +67,8 @@ def start(context=None):
                 path,
                 port=8787,
                 media_scanner_factory=android_media_scanner_factory,
+                on_auto_schedule=schedule_auto_sync,
+                on_auto_cancel=cancel_auto_schedule,
             )
             server.start_background()
             _server = server
@@ -110,7 +112,45 @@ def auto_sync_allowed(on_unmetered, charging, manual=False) -> str:
         return f"allowed=False reason=判定失败:{error}"
 
 
+def cancel_auto_schedule() -> bool:
+    """注销 WorkManager 周期任务（关自动同步 / 注销登录时调用）。"""
+
+    if _context is None:
+        return False
+    try:
+        from java import jclass
+
+        scheduler = jclass("com.aaaa5458.icloudgallery.SyncScheduler")
+        scheduler.cancel(_context)
+        logger.info("auto-sync schedule cancelled")
+        return True
+    except Exception as error:  # noqa: BLE001
+        logger.info("cancel_auto_schedule failed: %s", error)
+        return False
+
+
+def schedule_auto_sync(interval_hours: int, wifi_only: bool) -> bool:
+    """按当前子开关注册 WorkManager 周期任务。"""
+
+    if _context is None:
+        return False
+    try:
+        from java import jclass
+
+        scheduler = jclass("com.aaaa5458.icloudgallery.SyncScheduler")
+        scheduler.schedule(_context, int(interval_hours), bool(wifi_only))
+        logger.info(
+            "auto-sync scheduled: every %sh wifiOnly=%s", interval_hours, wifi_only
+        )
+        return True
+    except Exception as error:  # noqa: BLE001
+        logger.info("schedule_auto_sync failed: %s", error)
+        return False
+
+
 def stop_sync() -> bool:
+    # 停止自动同步要一并注销周期任务，否则下次 tick 还会拉起
+    cancel_auto_schedule()
     if _server is None:
         return False
     try:
