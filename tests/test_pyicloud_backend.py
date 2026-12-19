@@ -585,3 +585,135 @@ def test_ensure_web_session_gives_up_without_raising():
             raise RuntimeError("not trusted")
 
     assert pb.ensure_web_session(_Api()) is False
+
+
+class _Resp:
+    def __init__(self, code=200):
+        self.status_code = code
+
+
+def test_establish_web_session_visits_www_and_gets_ticket():
+    """P0-1：访问 www.icloud.com 后应拿到 webauth 门票。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Jar:
+        def __init__(self):
+            self.has = False
+
+        def get(self, name):
+            return "t" if (self.has and name == "X-APPLE-WEBAUTH-TOKEN") else None
+
+    class _Session:
+        def __init__(self):
+            self.cookies = _Jar()
+            self.hits = []
+
+        def get(self, url, allow_redirects=True, timeout=25):
+            self.hits.append(url)
+            # 模拟 Apple 在 web 会话建立后下发门票
+            self.cookies.has = True
+            return _Resp(200)
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+        session = _Session()
+
+    api = _Api()
+    ok, codes = pb.establish_web_session(api)
+    assert ok is True
+    assert any("www.icloud.com" in u for u in api.session.hits)
+    assert codes and codes[0].startswith("/:")
+
+
+def test_establish_web_session_uses_china_host():
+    """国区账号必须访问 .cn 主机，否则拿不到票。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Jar:
+        def get(self, name):
+            return None
+
+    class _Session:
+        def __init__(self):
+            self.cookies = _Jar()
+            self.hits = []
+
+        def get(self, url, allow_redirects=True, timeout=25):
+            self.hits.append(url)
+            return _Resp(200)
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com.cn/setup/ws/1"
+        session = _Session()
+
+    api = _Api()
+    pb.establish_web_session(api)
+    assert api.session.hits, "应当发起 web 访问"
+    assert all("www.icloud.com.cn" in u for u in api.session.hits), api.session.hits
+    # 不得走 .com：国区请求错主机是 421 的常见根因
+    assert not any("://www.icloud.com/" in u for u in api.session.hits), api.session.hits
+
+
+def test_ensure_web_session_falls_back_to_web_visit():
+    """accountLogin/trust 都失败时，回退到访问 www.icloud.com。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Jar:
+        def __init__(self):
+            self.has = False
+
+        def get(self, name):
+            return "t" if (self.has and name == "X-APPLE-WEBAUTH-TOKEN") else None
+
+    class _Session:
+        def __init__(self):
+            self.cookies = _Jar()
+            self.web_hits = 0
+
+        def get(self, url, allow_redirects=True, timeout=25):
+            self.web_hits += 1
+            self.cookies.has = True
+            return _Resp(200)
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+
+        def __init__(self):
+            self.session = _Session()
+
+        def _authenticate_with_token(self):
+            raise RuntimeError("No session token available")
+
+        def trust_session(self):
+            raise RuntimeError("not trusted")
+
+    api = _Api()
+    assert pb.ensure_web_session(api) is True
+    assert api.session.web_hits >= 1
+
+
+def test_establish_web_session_reports_status_codes():
+    """P0-6 诊断：返回 HTTP 状态序列，便于排查 421。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Jar:
+        def get(self, name):
+            return None
+
+    class _Session:
+        cookies = _Jar()
+
+        def get(self, url, allow_redirects=True, timeout=25):
+            return _Resp(403)
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+        session = _Session()
+
+    ok, codes = pb.establish_web_session(_Api())
+    assert ok is False
+    assert codes == ["/:403", "/home:403"]

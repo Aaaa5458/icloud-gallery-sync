@@ -124,13 +124,54 @@ def _friendly_auth_error(error: Exception) -> Exception:
 
 
 
-def ensure_web_session(api: Any) -> bool:
-    """缺 X-APPLE-WEBAUTH-TOKEN 时，手动补全一次 web 会话交换。
+def _web_home_url(api: Any) -> str:
+    """从 setup 端点推断 web 会话域名（国区必须走 .cn）。"""
 
-    pyicloud 的登录只走完 idmsa SRP+2FA；X-APPLE-WEBAUTH-* 门票是 setup
-    服务的 accountLogin / trust 响应下发的。刚登录或刚切换区域端点后 jar
-    里可能没有这张票，这里把这两次交换各试一遍。绝不抛异常，只返回补全
-    后 cookie 是否存在 —— 缺票不等于会话失效，绝不能借此清登录态。
+    setup = str(getattr(api, "_setup_endpoint", "") or "")
+    if "icloud.com.cn" in setup:
+        return "https://www.icloud.com.cn"
+    return "https://www.icloud.com"
+
+
+def establish_web_session(api: Any) -> tuple[bool, list[str]]:
+    """访问 www.icloud.com 建立 web 会话，让 Apple 下发 webauth 门票。
+
+    这是 421 Missing X-APPLE-WEBAUTH-TOKEN 的真正缺口：pyicloud 的登录只走
+    idmsa 的 SRP+2FA 与 setup 的 accountLogin，**从不访问 www.icloud.com**
+    （`_home_endpoint` 仅用作 header 的 Origin/Referer，从不发请求），而
+    X-APPLE-WEBAUTH-TOKEN / -USER / ID-SESSION-TOKEN 恰恰是 icloud.com web
+    会话的门票。主动 GET 一次 web 首页，Apple 会 Set-Cookie，由 session 的
+    `_save_session_data()` 自动落盘。
+
+    返回 (是否拿到门票, HTTP 状态序列) —— 状态序列用于诊断，不含任何值。
+    """
+
+    log = logging.getLogger("igsync")
+    session = getattr(api, "session", None)
+    if session is None:
+        return False, []
+    home = _web_home_url(api)
+    codes: list[str] = []
+    for path in ("/", "/home"):
+        url = home + path
+        try:
+            resp = session.get(url, allow_redirects=True, timeout=25)
+            codes.append(f"{path}:{getattr(resp, 'status_code', '?')}")
+        except Exception as error:  # noqa: BLE001
+            codes.append(f"{path}:ERR")
+            log.info("web 会话建立失败 %s：%s", url, error)
+        if PyiCloudBackend._webauth_cookie(api):
+            log.info("web 会话已建立（%s）状态 %s", url, ",".join(codes))
+            return True, codes
+    return PyiCloudBackend._webauth_cookie(api), codes
+
+
+def ensure_web_session(api: Any) -> bool:
+    """缺 X-APPLE-WEBAUTH-TOKEN 时，手动补全 web 会话。
+
+    顺序：先重放 setup 的 accountLogin / trust 交换，再**访问 www.icloud.com
+    建立 web 会话**（真正的门票来源）。绝不抛异常，只返回补全后 cookie 是否
+    存在 —— 缺票不等于会话失效，绝不能借此清登录态。
     """
 
     log = logging.getLogger("igsync")
@@ -147,6 +188,12 @@ def ensure_web_session(api: Any) -> bool:
         if PyiCloudBackend._webauth_cookie(api):
             log.info("web 会话已补全（%s）", name)
             return True
+    # 票据真正的来源：www.icloud.com 的 web 会话
+    ok, codes = establish_web_session(api)
+    if ok:
+        log.info("web 会话已补全（www 访问）状态 %s", ",".join(codes))
+        return True
+    log.warning("web 会话补全失败，状态序列：%s", ",".join(codes) or "无")
     return False
 
 
