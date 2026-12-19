@@ -205,8 +205,13 @@ class LoginWebApp:
             )
         try:
             session = getattr(api, "session", None)
-            if session is not None and callable(getattr(session, "save", None)):
-                session.save()
+            # pyicloud 的会话没有 save()，真正落盘的是 _save_session_data；
+            # 登录后强制刷一次，确保 X-APPLE-WEBAUTH-* cookie 都写进磁盘。
+            saver = getattr(session, "_save_session_data", None) or getattr(
+                session, "save", None
+            )
+            if callable(saver):
+                saver()
         except Exception:  # noqa: BLE001
             pass
 

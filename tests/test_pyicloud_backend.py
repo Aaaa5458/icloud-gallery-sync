@@ -308,19 +308,27 @@ def test_webauth_cookie_presence_is_detected():
 
 def test_auth_errors_are_translated_to_chinese():
     from igsync import pyicloud_backend as pb
-    from igsync.errors import AuthRequiredError
+    from igsync.errors import AuthRequiredError, BackendError
 
     translated = pb._friendly_auth_error(
         Exception('Authentication required for Account. (421): {"error":'
                   ' "Missing X-APPLE-WEBAUTH-TOKEN cookie"}')
     )
-    assert isinstance(translated, AuthRequiredError)
-    assert "421" in str(translated)
-    assert "重新登录" in str(translated)
+    # 421 不是会话失效：必须是 BackendError，否则会被当成登录失效清号
+    assert isinstance(translated, BackendError)
+    assert not isinstance(translated, AuthRequiredError)
+    assert "照片库访问受限" in str(translated)
+    assert "高级数据保护" in str(translated)
 
-    # 与鉴权无关的错误原样返回，不能被吞成登录问题
+    # 明确的二次验证要求仍然映射成 AuthRequiredError
+    assert isinstance(
+        pb._friendly_auth_error(Exception("iCloud 会话需要二次验证")),
+        AuthRequiredError,
+    )
+    # 与鉴权无关的异常原样返回
     other = Exception("磁盘空间不足")
     assert pb._friendly_auth_error(other) is other
+
 
 
 def test_missing_webauth_cookie_short_circuits_to_relogin(tmp_path, monkeypatch):
@@ -368,7 +376,7 @@ def test_missing_webauth_cookie_short_circuits_to_relogin(tmp_path, monkeypatch)
 def test_auth_failure_during_preflight_is_reported_as_relogin(tmp_path, monkeypatch):
     from igsync import pyicloud_backend as pb
     from igsync.config import Config
-    from igsync.errors import AuthRequiredError
+    from igsync.errors import AuthRequiredError, BackendError
 
     class _Jar:
         def get(self, name):
@@ -404,5 +412,7 @@ def test_auth_failure_during_preflight_is_reported_as_relogin(tmp_path, monkeypa
     try:
         backend.connect()
         raise AssertionError("应当要求重新登录")
-    except AuthRequiredError as error:
-        assert str(error) == pb.RELOGIN_REQUIRED
+    except BackendError as error:
+        # 421 必须保留登录态：是 BackendError 而不是 AuthRequiredError
+        assert "照片库访问受限" in str(error)
+        assert not isinstance(error, AuthRequiredError)

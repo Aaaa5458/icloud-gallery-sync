@@ -305,6 +305,8 @@ class AppWebApp(LoginWebApp):
 
         data["version"] = _version
         data["session_notice"] = self.session_notice
+        last_error = str(data.get("last_error") or "")
+        data["library_restricted"] = "照片库访问受限" in last_error
         if data.get("session_exists"):
             self.session_notice = None
         try:
@@ -834,10 +836,12 @@ button.block { width:100%; }
 .chipbtn.on { background:var(--text); color:var(--card); border-color:var(--text); }
 
 /* ---- 日志 ---- */
-#log-box { margin:0; padding:12px; max-height:46vh; overflow:auto; background:#101012;
-  border:1px solid var(--line); border-radius:var(--r-ctl); color:#c9c9cf;
+#log-box { display:block; margin:0; padding:12px; width:100%;
+  box-sizing:border-box; max-height:46vh; overflow-y:auto; overflow-x:hidden;
+  background:#101012; border:1px solid var(--line); border-radius:var(--r-ctl);
+  color:#c9c9cf;
   font:var(--fs-cap)/1.7 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  white-space:pre-wrap; word-break:break-all; }
+  white-space:pre-wrap; word-break:break-word; overflow-wrap:anywhere; }
 #log-box .INFO { color:#9a9aa2; }
 #log-box .WARN { color:#fbbf24; }
 #log-box .ERROR { color:#f87171; font-weight:600; }
@@ -869,18 +873,22 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 #result-box.empty { font-family:inherit; color:var(--muted); text-align:center;
   padding:26px 12px; }
 #result-box .k { color:var(--muted); }
-#selfcheck-box { margin:10px 0 0; padding:11px; background:var(--card);
+#selfcheck-box { margin:10px 0 0; padding:11px; max-height:240px;
+  overflow-y:auto; overflow-x:auto; background:var(--card);
   border:1px solid var(--line); border-radius:var(--r-ctl); white-space:pre-wrap;
   word-break:break-all; font:var(--fs-cap)/1.8 ui-monospace,Menlo,Consolas,monospace; }
 
 /* 会话过期必须主动告知，不能只躺在日志里 */
-.notice { max-width:560px; margin:0 auto; padding:11px 13px;
-  display:flex; align-items:center; gap:10px; flex-wrap:wrap;
-  font-size:var(--fs-body); font-weight:600;
+.notice { max-width:560px; margin:0 auto 4px; padding:9px 12px;
+  display:flex; align-items:center; gap:10px;
+  font-size:var(--fs-cap); font-weight:600;
   background:color-mix(in srgb, var(--warn) 12%, var(--card));
   border:1px solid color-mix(in srgb, var(--warn) 45%, transparent);
   border-radius:var(--r-ctl); }
-.notice span { flex:1; min-width:180px; }
+.notice span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis;
+  white-space:nowrap; }
+.notice.warn { background:color-mix(in srgb, var(--warn) 12%, var(--card));
+  border-color:color-mix(in srgb, var(--warn) 45%, transparent); }
 .notice button { min-height:36px; padding:0 14px; font-size:var(--fs-cap);
   background:var(--warn); border-color:var(--warn); color:#fff; }
 .set-row { display:flex; align-items:center; justify-content:space-between;
@@ -959,14 +967,20 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   </span>
 </header>
 <p id="headline">正在读取状态…</p>
-<div id="session-notice" class="notice" hidden>
-  <span id="session-notice-text"></span>
-  <button type="button" id="session-relogin">重新登录</button>
-</div>
 
 <main>
   <!-- ================= 概览 ================= -->
   <section class="card view" id="view-overview">
+    <div id="session-notice" class="notice compact" hidden>
+      <span id="session-notice-text"></span>
+      <button type="button" id="session-relogin">重新登录</button>
+    </div>
+    <div id="restricted-notice" class="notice warn compact" hidden>
+      <span>照片库访问受限：可能开启了高级数据保护。请在 iPhone
+        「设置 → Apple 账号 → iCloud → 高级数据保护」打开
+        「在网页上访问 iCloud 数据」，再点「预览」重试。</span>
+      <button type="button" id="restricted-retry">重试</button>
+    </div>
     <h2 class="sec">状态 <span class="badge" id="mode-badge">…</span></h2>
 
     <div class="stat-grid">
@@ -1464,22 +1478,33 @@ function renderStatus(d) {
   const wantsDownload = scopeNow !== "upload_only";
   const insufficient = wantsDownload
     && !!(d.last_result && d.last_result.space_ok === false);
+  // 421 库访问受限：保留登录态，但禁止继续跑，避免反复撞墙
+  const restricted = !!d.library_restricted;
+  $("restricted-notice").hidden = !restricted;
+
+  // 失败后不能再留着「预览已开始」这种绿提示
+  if (d.last_error && $("message").classList.contains("ok")) {
+    $("message").textContent = "";
+    $("message").className = "";
+  }
   $("progress").hidden = !d.busy;
   $("progress").classList.toggle("busy", !!d.busy);
   if (d.busy) renderProgress(d);
 
-  $("gate-hint").hidden = logged || insufficient;
+  $("gate-hint").hidden = logged || insufficient || restricted;
   if (!logged) $("gate-hint").textContent = "请先登录 Apple 账号";
+  else if (restricted) $("gate-hint").textContent = "照片库访问受限，已暂停同步与预览";
   else if (insufficient) $("gate-hint").textContent = "剩余空间不足，请先释放空间或改用「只下载最近 N 天」";
-  $("btn-plan").disabled = d.busy || !logged;
+  $("btn-plan").disabled = d.busy || !logged || restricted;
   // 只有真的在传输时才叫「同步中」，预览时不能让人以为在下载
   const transferring = d.mode === "sync" || d.mode === "auto";
   $("btn-sync").textContent = transferring ? "同步中…" : "同步一次";
   $("btn-sync").classList.toggle("busy", transferring);
   $("btn-plan").textContent = d.mode === "plan" ? "预览中…" : "预览（不传输）";
-  $("btn-sync").disabled = d.busy || !logged || insufficient;
+  $("btn-sync").disabled = d.busy || !logged || insufficient || restricted;
   $("btn-auto").textContent = d.mode === "auto" ? "停止自动同步" : "开始自动同步";
-  $("btn-auto").disabled = (d.busy && d.mode !== "auto") || !logged || insufficient;
+  $("btn-auto").disabled = (d.busy && d.mode !== "auto")
+    || !logged || insufficient || restricted;
   $("acct-switch").disabled = !logged;
   $("acct-logout").disabled = !logged;
 
@@ -1487,6 +1512,8 @@ function renderStatus(d) {
     $("headline").textContent = "等待验证码，输入后即可完成登录。";
   } else if (!logged) {
     $("headline").textContent = "先登录 Apple 账号，再设置同步范围。";
+  } else if (restricted) {
+    $("headline").textContent = "已登录，但照片库访问受限，同步与预览已暂停。";
   } else if (d.busy) {
     $("headline").textContent = "正在运行：" + (modeNames[d.mode] || d.mode) + "…";
   } else {
@@ -1825,6 +1852,14 @@ document.querySelectorAll(".tab").forEach((tab) => {
 });
 
 // 会话过期：主动提示并一键重新登录
+$("restricted-retry").addEventListener("click", () => {
+  msg("正在重新检查照片库访问…");
+  call("/api/plan", {})
+    .then(() => msg("已重新检查。", "ok"))
+    .catch((e) => msg(e.message, "error"));
+  refresh();
+});
+
 $("session-relogin").addEventListener("click", () => {
   loginDismissed = false;
   $("email").value = "";

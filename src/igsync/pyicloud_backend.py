@@ -79,8 +79,12 @@ def _friendly_auth_error(error: Exception) -> Exception:
 
     text = str(error)
     if "WEBAUTH" in text or "421" in text or "Authentication required" in text:
-        return AuthRequiredError(
-            "会话凭证缺失或已失效（Apple 返回 421），请退出后重新登录。"
+        # 421 不等于会话失效：可能是高级数据保护挡住网页访问。
+        # 归到 BackendError，避免被当成登录失效而清掉用户的登录态。
+        return BackendError(
+            "照片库访问受限：可能开启了高级数据保护。"
+            "请在 iPhone「设置 → Apple 账号 → iCloud → 高级数据保护」里"
+            "打开「在网页上访问 iCloud 数据」，然后点「预览」重试。"
         )
     if "二次验证" in text or "requires_2fa" in text:
         return AuthRequiredError("iCloud 会话需要二次验证，请重新登录完成。")
