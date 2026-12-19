@@ -36,6 +36,11 @@ public class SyncService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        try {
+            System.loadLibrary("ffi");
+        } catch (Throwable ignored) {
+            // 同 MainActivity：为 cffi 预加载 libffi
+        }
         if (!Python.isStarted()) {
             Python.start(new AndroidPlatform(this));
         }

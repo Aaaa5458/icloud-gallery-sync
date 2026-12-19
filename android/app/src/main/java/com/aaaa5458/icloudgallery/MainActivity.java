@@ -34,6 +34,14 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        // cffi 的 _cffi_backend.so 从 files/ 目录加载，依赖 libffi.so；
+        // 先按标准方式预加载，确保符号在本应用命名空间内可见
+        try {
+            System.loadLibrary("ffi");
+        } catch (Throwable ignored) {
+            // 加载失败时由后续 import 的报错给出具体原因
+        }
+
         if (!Python.isStarted()) {
             Python.start(new AndroidPlatform(this));
         }

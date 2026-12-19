@@ -64,6 +64,14 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
+    packaging {
+        jniLibs {
+            // 解压到 nativeLibraryDir，让从 files/ 加载的 _cffi_backend.so
+            // 能按标准搜索路径解析 libffi.so 等依赖
+            useLegacyPackaging = true
+        }
+    }
 }
 
 chaquopy {
