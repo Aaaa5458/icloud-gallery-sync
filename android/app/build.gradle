@@ -31,8 +31,8 @@ android {
         applicationId "com.aaaa5458.icloudgallery"
         minSdk 26
         targetSdk 34
-        versionCode 19
-        versionName "0.2.18"
+        versionCode 20
+        versionName "0.2.19"
 
         ndk {
             // The vendored community wheels are arm64-only.

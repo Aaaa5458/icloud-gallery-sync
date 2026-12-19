@@ -2,6 +2,64 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.2.19 — 2026-12-20
+
+### P0：缺 webauth token 不再把用户退登录
+
+**你诊断对了**，正是 v0.2.16 的前置检查：
+
+```python
+# 旧代码
+if not self._webauth_cookie(api):
+    raise AuthRequiredError(RELOGIN_REQUIRED)   # ← 缺 cookie 被当成会话失效
+```
+
+过期处理器**只看错误类型**，于是直接删 Cookie + 退登录 ——
+**登录成功 → 点预览 → 立刻变未登录**，永远走不到 421 的「库受限」分支。
+
+**修复**：
+
+| 情况 | 现在的处理 |
+|---|---|
+| **缺 `X-APPLE-WEBAUTH-TOKEN` / 421** | `BackendError(照片库访问受限…)` —— **保留登录态**，禁用同步/预览 + iPhone 设置指引 + 重试 |
+| **真正 401 / `Invalid authentication token` / `session_token` 过期** | `AuthRequiredError(RELOGIN_REQUIRED)` —— 清登录态 + 黄条 + 自动弹登录层 |
+| **其他无关错误** | 原样返回，不吞 |
+
+新增边界测试锁定三个方向。
+
+### 二：X-APPLE-WEBAUTH-TOKEN 根因可见化
+
+1. **登录/2FA 成功后立刻打印 cookie 键名与域**（**绝不打印值**），
+   缺 `X-APPLE-WEBAUTH-TOKEN` / `X-APPLE-WEBAUTH-USER` /
+   `X-APPLE-ID-SESSION-TOKEN` 任一时告警 ——
+   「登录没建立完整 web 会话」从**第一次调接口才炸**变成**登录当刻可见**；
+2. **Cookie 保存/恢复已核实**：pyicloud 的 `PyiCloudCookieJar` 用标准
+   `LWPCookieJar`，**不按域过滤**（只清理 FMIP cookie），
+   `.icloud.com` 域的关键 cookie 会随 `.cookiejar` 文件一起持久化，
+   覆盖安装后可恢复；
+3. **`/api/status` 新增 `cookies` 段**：逐键布尔、cookie 数量、域列表、
+   账号区域，外加 `adp_suspected`（疑似高级数据保护限制），
+   用于确认重启/覆盖安装后的恢复情况。
+
+### 三：状态一致性
+
+- **未登录时清掉残留的「会话已失效」结果**，不再与「请先登录」自相矛盾；
+- 421/缺 token **不会**再自动退出登录；
+- 确认为高级数据保护时**保留登录态**并显示
+  「照片库访问受限，请在 iPhone 设置打开在网页上访问 iCloud 数据」+ 重试；
+- 0.2.18 的横幅单行、日志块级断词、自检滚动区均保留。
+
+### 校验
+
+- **79 个离线测试全部通过**，`ruff` 无告警；
+- 新增边界测试：421 → `BackendError`（非 `AuthRequiredError`）、
+  401/token 过期 → `AuthRequiredError(RELOGIN_REQUIRED)`、无关异常原样返回；
+- JS 语法通过，元素 ID 零缺失。
+
+### 版本说明
+
+**0.3.0 仍保留给「自动同步子开关 + WorkManager」**，本版为 0.2.19。
+
 ## 0.2.18 — 2026-12-19
 
 ### P0 一：421 不再被当成「登录失效」
