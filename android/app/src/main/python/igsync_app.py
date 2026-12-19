@@ -82,6 +82,34 @@ def maybe_auto_start() -> bool:
     return _server.app.controller.maybe_auto_start()
 
 
+def auto_sync_allowed(on_unmetered, charging, manual=False) -> str:
+    """WorkManager tick asks the Python policy for a go/no-go.
+
+    Returns "allowed=<bool> reason=<text>" - the switches live in Python so
+    the periodic worker, boot receiver and manual tap all agree.
+    """
+
+    try:
+        from igsync.config import load_config
+        from igsync.scheduler import evaluate_auto_sync
+
+        config = load_config(_ensure_config())
+        decision = evaluate_auto_sync(
+            auto_sync=config.auto_sync,
+            auto_wifi_only=config.auto_wifi_only,
+            auto_charging_only=config.auto_charging_only,
+            auto_interval_hours=config.auto_interval_hours,
+            on_unmetered=bool(on_unmetered),
+            charging=bool(charging),
+            hours_since_last=None,
+            manual=bool(manual),
+        )
+        return f"allowed={decision.allowed} reason={decision.reason}"
+    except Exception as error:  # noqa: BLE001
+        logger.info("auto_sync_allowed failed: %s", error)
+        return f"allowed=False reason=判定失败:{error}"
+
+
 def stop_sync() -> bool:
     if _server is None:
         return False

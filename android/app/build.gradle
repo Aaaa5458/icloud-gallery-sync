@@ -74,6 +74,12 @@ android {
     }
 }
 
+dependencies {
+    // #3 自动同步：WorkManager 周期调度，约束 UNMETERED + BATTERY_NOT_LOW。
+    // 大文件传输仍由 SyncService 前台服务承载（混合架构）。
+    implementation "androidx.work:work-runtime:2.9.0"
+}
+
 chaquopy {
     defaultConfig {
         version = "3.12"
