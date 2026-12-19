@@ -102,7 +102,10 @@ def _friendly_auth_error(error: Exception) -> Exception:
 
     text = str(error)
     # 二.3：把 421/401 的原始错误先落日志，再映射；排查时不再靠猜。
-    logging.getLogger("igsync").warning("原始鉴权错误：%r", error)
+    # 脱敏后再落：异常 repr 里可能带请求头/URL 的 token 与 cookie 值。
+    from .security import redact
+
+    logging.getLogger("igsync").warning("原始鉴权错误：%s", redact(repr(error)))
     lowered_all = (text or "").lower()
     if "WEBAUTH" in text or "421" in text or "Authentication required" in text:
         # 421 不等于会话失效。默认给中性提示，只有命中 ADP 特征才归因

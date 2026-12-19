@@ -217,7 +217,9 @@ class SyncController:
                 with self._lock:
                     self._last_result = payload
         except Exception as exc:  # noqa: BLE001
-            logger.info("job %s ended with error: %s", kind, exc)
+            from .security import redact
+
+            logger.info("job %s ended with error: %s", kind, redact(str(exc)))
             with self._lock:
                 self._last_error = str(exc)
             # 只有确属会话/凭证问题才清号；否则一次瞬时错误会把刚建好的

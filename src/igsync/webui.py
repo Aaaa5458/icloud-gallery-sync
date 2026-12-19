@@ -296,7 +296,9 @@ class LoginWebApp:
         只清 pending，绝不动已有效的 cookie / 登录态；原始错误先落日志。
         """
 
-        logger.info("登录失败（原始错误）：%s", message)
+        from .security import redact
+
+        logger.info("登录失败（原始错误）：%s", redact(message))
         if "-900007" in message or "srp" in message.lower():
             self._srp_cooldown_until = time.time() + _SRP_COOLDOWN_SECONDS
         try:

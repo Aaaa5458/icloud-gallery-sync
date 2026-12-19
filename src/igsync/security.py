@@ -16,6 +16,7 @@ write cannot leave a truncated config behind.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 #: Owner read/write only — the mode every secret file must end up with.
@@ -23,6 +24,38 @@ SECRET_FILE_MODE = 0o600
 
 #: Owner only — for directories that hold secrets.
 SECRET_DIR_MODE = 0o700
+
+
+# --- 脱敏 ------------------------------------------------------------------
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+_TOKEN_RE = re.compile(
+    r"((?:token|cookie|password|secret|authorization|session_token|"
+    r"dsWebAuthToken|trustToken)[ \t]*[=:][ \t]*[\"']?)([^\s\"',;)]{6,})",
+    re.I,
+)
+_LONG_HEX_RE = re.compile(r"\b[A-Fa-f0-9]{24,}\b")
+
+
+def _mask_email(addr: str) -> str:
+    at = addr.find("@")
+    if at <= 0:
+        return "***"
+    return addr[0] + "***" + addr[at:]
+
+
+def redact(text: str) -> str:
+    """遮蔽邮箱、token/cookie/密码值、长十六进制串。
+
+    用于日志、诊断导出与错误消息：只保留结构，不保留值。邮箱按界面同款
+    ``z***@gmail.com`` 形式遮蔽，键值对只留键名。
+    """
+
+    if not text:
+        return ""
+    out = _EMAIL_RE.sub(lambda m: _mask_email(m.group(0)), str(text))
+    out = _TOKEN_RE.sub(lambda m: m.group(1) + "***", out)
+    out = _LONG_HEX_RE.sub("***", out)
+    return out
 
 
 def harden_file(path: str | os.PathLike[str]) -> bool:
