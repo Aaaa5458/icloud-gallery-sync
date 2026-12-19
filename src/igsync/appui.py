@@ -346,6 +346,15 @@ class AppWebApp(LoginWebApp):
         data["library_restricted"] = "照片库访问受限" in last_error
         data["adp_suspected"] = data["library_restricted"]
         data["cookies"] = self._cookie_report(config)
+        # 二.4：当前 setup 端点 + 是否做过分区切换，421 时一眼看出分区问题
+        api = getattr(self, "authenticated_api", None)
+        data["setup_endpoint"] = str(getattr(api, "_setup_endpoint", "") or "")
+        data["endpoint_switched"] = bool(
+            getattr(api, "_igsync_original_endpoint", "")
+        )
+        data["requires_2sa"] = bool(
+            getattr(api, "requires_2sa", False)
+        ) if api is not None else False
         if data.get("session_exists"):
             self.session_notice = None
         try:

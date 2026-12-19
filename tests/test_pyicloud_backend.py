@@ -317,8 +317,17 @@ def test_auth_errors_are_translated_to_chinese():
     # 421 不是会话失效：必须是 BackendError，否则会被当成登录失效清号
     assert isinstance(translated, BackendError)
     assert not isinstance(translated, AuthRequiredError)
-    assert "照片库访问受限" in str(translated)
-    assert "高级数据保护" in str(translated)
+    # 未命中 ADP 特征时必须是中性文案，不能一口咬定「高级数据保护」
+    assert "照片库访问受限（421）" in str(translated)
+    assert "cookie 诊断" in str(translated)
+    assert "高级数据保护" not in str(translated)
+
+    # 只有明确的 ADP 特征才归因为高级数据保护
+    adp = pb._friendly_auth_error(
+        Exception("421 private db access disabled by Advanced Data Protection")
+    )
+    assert isinstance(adp, BackendError)
+    assert "高级数据保护" in str(adp)
 
     # 明确的二次验证要求仍然映射成 AuthRequiredError
     assert isinstance(

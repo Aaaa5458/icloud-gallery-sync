@@ -73,8 +73,23 @@ def _api_errors() -> Iterator[None]:
 #: 会话不可用时给前端的统一状态，前端据此点亮黄色提示条并引导重新登录。
 RELOGIN_REQUIRED = "会话已失效，请重新登录。"
 
-#: 缺 webauth token / 421 时的提示：这是库访问受限，不是登录失效。
+#: 421 的中性提示：不预设结论，给出可能原因与下一步。
 _LIBRARY_RESTRICTED = (
+    "照片库访问受限（421），可能原因：Web 会话未建立完整、"
+    "账号分区不匹配、或 iCloud 网页访问开关未开启。"
+    "请点重试，并查看日志中的 cookie 诊断。"
+)
+
+#: 只有命中这些特征才归因为高级数据保护（否则就是误导）。
+_ADP_MARKERS = (
+    "private db",
+    "private_db",
+    "advanced data protection",
+    "pcs access",
+    "webaccessdisabled",
+)
+
+_ADP_RESTRICTED = (
     "照片库访问受限：可能开启了高级数据保护。"
     "请在 iPhone「设置 → Apple 账号 → iCloud → 高级数据保护」里"
     "打开「在网页上访问 iCloud 数据」，然后点「预览」重试。"
@@ -85,9 +100,12 @@ def _friendly_auth_error(error: Exception) -> Exception:
     """把 Apple 的英文鉴权错误翻成能照做的中文提示。"""
 
     text = str(error)
+    lowered_all = (text or "").lower()
     if "WEBAUTH" in text or "421" in text or "Authentication required" in text:
-        # 421 不等于会话失效：可能是高级数据保护挡住网页访问。
-        # 归到 BackendError，避免被当成登录失效而清掉用户的登录态。
+        # 421 不等于会话失效。默认给中性提示，只有命中 ADP 特征才归因
+        # 到高级数据保护——把 421 一律说成 ADP 是误导（用户可能根本没开）。
+        if any(marker in lowered_all for marker in _ADP_MARKERS):
+            return BackendError(_ADP_RESTRICTED)
         return BackendError(_LIBRARY_RESTRICTED)
     if "二次验证" in text or "requires_2fa" in text:
         return AuthRequiredError("iCloud 会话需要二次验证，请重新登录完成。")
@@ -113,6 +131,33 @@ class PyiCloudBackend:
         self._photos = None
         self._album = None
         self._photo_cache: OrderedDict[str, Any] = OrderedDict()
+
+    def _alternate_setup_endpoint(self, api: Any) -> None:
+        """421 时在 .com / .cn 两个 setup 主机之间切换一次。
+
+        账号分区不匹配（auto 选了 .com 而账号在中国区，或反之）会直接
+        导致 setup/ws/1/validate 返回 421，且症状与「缺 cookie」相同。
+        """
+
+        current = str(getattr(api, "_setup_endpoint", "") or "")
+        if not current:
+            return
+        if "setup.icloud.com.cn" in current:
+            alternate = current.replace("setup.icloud.com.cn", "setup.icloud.com")
+        elif "setup.icloud.com" in current:
+            alternate = current.replace("setup.icloud.com", "setup.icloud.com.cn")
+        else:
+            return
+        if alternate == current:
+            return
+        logging.getLogger("igsync").info(
+            "421：切换 setup 端点 %s → %s", current, alternate
+        )
+        try:
+            api._setup_endpoint = alternate
+            api._igsync_original_endpoint = current
+        except Exception as error:  # noqa: BLE001
+            logging.getLogger("igsync").info("切换 setup 端点失败：%s", error)
 
     @staticmethod
     def _webauth_cookie(api: Any) -> bool:
@@ -161,9 +206,13 @@ class PyiCloudBackend:
         # 这里真调一次，把 421 / 凭证缺失挡在预览开始之前，
         # 并统一成「需要重新登录」，让前端点亮已有的黄色提示条。
         if not self._webauth_cookie(api):
-            # 缺 webauth token ≠ 会话失效：必须保留登录态，
-            # 否则刚登录一点预览就被自己退掉（v0.2.16 的回归）。
-            raise BackendError(_LIBRARY_RESTRICTED)
+            # 分区不匹配是 421 的常见根因：auto 选了 .com，国区账号却在 .cn。
+            # 先试着切到另一个区域的 setup 主机，成功就沿用，失败回滚。
+            self._alternate_setup_endpoint(api)
+            if not self._webauth_cookie(api):
+                # 缺 webauth token ≠ 会话失效：必须保留登录态，
+                # 否则刚登录一点预览就被自己退掉（v0.2.16 的回归）。
+                raise BackendError(_LIBRARY_RESTRICTED)
         if getattr(api, "requires_2sa", False):
             raise AuthRequiredError(RELOGIN_REQUIRED)
         try:
