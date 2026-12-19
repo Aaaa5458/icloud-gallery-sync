@@ -254,6 +254,16 @@ class LoginWebApp:
         except Exception:  # noqa: BLE001
             pass
 
+        # Cookie 里的 webauth 票是最高机密：pyicloud 用 LWPCookieJar.save 落盘，
+        # 权限跟随 umask，可能 world-readable。登录落盘后强制收到 0600/0700。
+        try:
+            from .security import harden_tree
+
+            hardened = harden_tree(self.config.cookie_dir)
+            logger.info("Cookie 目录权限已收紧（%d 个条目）", hardened)
+        except Exception as error:  # noqa: BLE001
+            logger.info("Cookie 权限收紧失败：%s", error)
+
         self.config.apple_id = self.pending_email or self.config.apple_id
         self.config.region = self.pending_region or self.config.region
         try:

@@ -179,6 +179,11 @@ class State:
         self.conn.executescript(SCHEMA)
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self.conn.commit()
+        # 状态库含文件哈希与资产清单，必须 owner-only（WAL 附属文件一并收）
+        from .security import harden_file
+
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            harden_file(str(self.path) + suffix)
 
     def close(self) -> None:
         try:

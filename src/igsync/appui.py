@@ -346,6 +346,14 @@ class AppWebApp(LoginWebApp):
         data["library_restricted"] = "照片库访问受限" in last_error
         data["adp_suspected"] = data["library_restricted"]
         data["cookies"] = self._cookie_report(config)
+        # 覆盖安装/重启后旧文件权限可能被还原，读状态时顺手收紧
+        try:
+            from .security import harden_tree
+
+            harden_tree(config.cookie_dir)
+            harden_tree(config.state_dir)
+        except Exception:  # noqa: BLE001
+            pass
         # 二.4：当前 setup 端点 + 是否做过分区切换，421 时一眼看出分区问题
         api = getattr(self, "authenticated_api", None)
         data["setup_endpoint"] = str(getattr(api, "_setup_endpoint", "") or "")
