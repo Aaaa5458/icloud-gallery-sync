@@ -3,7 +3,8 @@
     <string name="app_name">相镜</string>
     <string name="permission_grant">授予权限</string>
     <string name="permission_explain_storage">相镜需要「所有文件访问」权限，才能读写手机相册目录（DCIM、Pictures），把 iCloud 照片同步到本地、把本地照片上传到 iCloud。\n\n点击下方按钮，在系统设置里允许「所有文件访问」，然后回到本应用。</string>
-    <string name="permission_explain_notify">还需要「通知」权限，用于显示同步运行状态。\n\n点击下方按钮允许通知。</string>
+    <string name="permission_explain_notify">还需要「通知」权限，用于显示同步运行状态。\n\n点击下方按钮允许通知；如需后台持续同步，请一并关闭本应用的电池优化。</string>
+    <string name="permission_battery">关闭电池优化（可选，防止后台被杀）</string>
     <string name="notify_channel">同步服务</string>
     <string name="notify_title">相镜</string>
     <string name="notify_text">正在守护 iCloud 照片同步</string>

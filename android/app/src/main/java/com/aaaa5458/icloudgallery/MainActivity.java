@@ -71,6 +71,11 @@ public class MainActivity extends Activity {
         setContentView(R.layout.activity_main);
         webView = findViewById(R.id.webview);
         permissionPanel = findViewById(R.id.permission_panel);
+        // 电池优化引导（可选）：不挡主流程，用户点了才跳设置
+        View batteryBtn = findViewById(R.id.btn_battery);
+        if (batteryBtn != null) {
+            batteryBtn.setOnClickListener(v -> openBatteryOptimizationSettings());
+        }
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -250,6 +255,16 @@ public class MainActivity extends Activity {
             text.setText(R.string.permission_explain_storage);
         } else {
             text.setText(R.string.permission_explain_notify);
+        }
+    }
+
+    /** 跳到系统电池优化设置，让用户把本应用加白名单，避免后台被杀。 */
+    private void openBatteryOptimizationSettings() {
+        try {
+            Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            startActivity(intent);
+        } catch (Exception error) {
+            Log.w(TAG, "battery optimization settings unavailable", error);
         }
     }
 
