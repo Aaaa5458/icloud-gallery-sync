@@ -100,6 +100,8 @@ def _friendly_auth_error(error: Exception) -> Exception:
     """把 Apple 的英文鉴权错误翻成能照做的中文提示。"""
 
     text = str(error)
+    # 二.3：把 421/401 的原始错误先落日志，再映射；排查时不再靠猜。
+    logging.getLogger("igsync").warning("原始鉴权错误：%r", error)
     lowered_all = (text or "").lower()
     if "WEBAUTH" in text or "421" in text or "Authentication required" in text:
         # 421 不等于会话失效。默认给中性提示，只有命中 ADP 特征才归因
@@ -120,6 +122,32 @@ def _friendly_auth_error(error: Exception) -> Exception:
         return AuthRequiredError(RELOGIN_REQUIRED)
     return error
 
+
+
+def ensure_web_session(api: Any) -> bool:
+    """缺 X-APPLE-WEBAUTH-TOKEN 时，手动补全一次 web 会话交换。
+
+    pyicloud 的登录只走完 idmsa SRP+2FA；X-APPLE-WEBAUTH-* 门票是 setup
+    服务的 accountLogin / trust 响应下发的。刚登录或刚切换区域端点后 jar
+    里可能没有这张票，这里把这两次交换各试一遍。绝不抛异常，只返回补全
+    后 cookie 是否存在 —— 缺票不等于会话失效，绝不能借此清登录态。
+    """
+
+    log = logging.getLogger("igsync")
+    if PyiCloudBackend._webauth_cookie(api):
+        return True
+    for name in ("_authenticate_with_token", "trust_session"):
+        fn = getattr(api, name, None)
+        if not callable(fn):
+            continue
+        try:
+            fn()
+        except Exception as error:  # noqa: BLE001
+            log.info("web 会话补全 %s 失败：%s", name, error)
+        if PyiCloudBackend._webauth_cookie(api):
+            log.info("web 会话已补全（%s）", name)
+            return True
+    return False
 
 
 class PyiCloudBackend:
@@ -184,17 +212,7 @@ class PyiCloudBackend:
             logging.getLogger("igsync").warning(
                 "缺少 X-APPLE-WEBAUTH-TOKEN cookie，尝试重新建立会话"
             )
-            for name in ("_authenticate_with_token", "trust_session"):
-                fn = getattr(api, name, None)
-                if not callable(fn):
-                    continue
-                try:
-                    fn()
-                except Exception as error:  # noqa: BLE001
-                    logging.getLogger("igsync").info("%s 失败：%s", name, error)
-                if self._webauth_cookie(api):
-                    logging.getLogger("igsync").info("cookie 已恢复")
-                    break
+            ensure_web_session(api)
         if not provided and (
             getattr(api, "requires_2fa", False)
             or getattr(api, "requires_2sa", False)
@@ -207,13 +225,19 @@ class PyiCloudBackend:
         # 并统一成「需要重新登录」，让前端点亮已有的黄色提示条。
         if not self._webauth_cookie(api):
             # 分区不匹配是 421 的常见根因：auto 选了 .com，国区账号却在 .cn。
-            # 先试着切到另一个区域的 setup 主机，成功就沿用，失败回滚。
+            # 先切到另一个区域的 setup 主机，再手动补全一次 web 会话；
+            # 只换端点不重发 accountLogin/trust，cookie 不会出现。
             self._alternate_setup_endpoint(api)
+            ensure_web_session(api)
             if not self._webauth_cookie(api):
                 # 缺 webauth token ≠ 会话失效：必须保留登录态，
                 # 否则刚登录一点预览就被自己退掉（v0.2.16 的回归）。
                 raise BackendError(_LIBRARY_RESTRICTED)
-        if getattr(api, "requires_2sa", False):
+        if not provided and getattr(api, "requires_2sa", False):
+            # 只对「从 cookie 新建」的会话要求二次验证。登录流程交出来的
+            # 对象刚完成 2FA，而 pyicloud 的 requires_2sa 在验证通过后并不复位
+            # （_is_mfa_required 含 not is_trusted_session，未信任会话一直为真），
+            # 在这里再判一次会把刚登录的用户清掉 —— 反复掉登录的根因。
             raise AuthRequiredError(RELOGIN_REQUIRED)
         try:
             with _api_errors():

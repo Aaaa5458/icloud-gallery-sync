@@ -200,8 +200,8 @@ class LoginWebApp:
         except Exception as error:  # noqa: BLE001
             warnings.append(
                 "已登录，但读取 iCloud 照片库失败："
-                f"{error}。如果开启了「高级数据保护」，请在 iPhone 设置里打开"
-                "「在网页上访问 iCloud 数据」。"
+                f"{error}。可能原因：Web 会话未完整建立、账号分区不匹配"
+                "或网页访问受限；请查看日志中的 cookie 诊断后重试。"
             )
         try:
             session = getattr(api, "session", None)
@@ -230,6 +230,23 @@ class LoginWebApp:
                     logger.warning(
                         "登录未建立完整 web 会话，缺失关键 cookie：%s", missing
                     )
+                    # 二.1：手动补全 accountLogin / trust 交换，把票补上再落盘
+                    try:
+                        from igsync.pyicloud_backend import ensure_web_session
+
+                        if ensure_web_session(api):
+                            if callable(saver):
+                                saver()
+                            still = [
+                                k for k in required
+                                if k not in {c.name for c in jar}
+                            ]
+                            if still:
+                                logger.warning("补全后仍缺：%s", still)
+                            else:
+                                logger.info("web 会话已补全并落盘")
+                    except Exception:  # noqa: BLE001
+                        pass
                 else:
                     logger.info("关键 web 会话 cookie 齐全")
         except Exception:  # noqa: BLE001
@@ -262,8 +279,12 @@ class LoginWebApp:
         return {"ok": True, "warning": "\n".join(warnings) or None}
 
     def _after_login_failure(self, message: str) -> None:
-        """登录失败：清掉半截 pending 状态，-900007 再加冷却。"""
+        """登录失败：清掉半截 pending 状态，-900007 再加冷却。
 
+        只清 pending，绝不动已有效的 cookie / 登录态；原始错误先落日志。
+        """
+
+        logger.info("登录失败（原始错误）：%s", message)
         if "-900007" in message or "srp" in message.lower():
             self._srp_cooldown_until = time.time() + _SRP_COOLDOWN_SECONDS
         try:

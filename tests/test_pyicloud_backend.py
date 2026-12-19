@@ -457,3 +457,131 @@ def test_only_real_session_expiry_maps_to_relogin():
     # 与会话无关 → 原样返回
     other = Exception("下载超时")
     assert pb._friendly_auth_error(other) is other
+
+
+def _stale_flag_config(tmp_path):
+    from igsync.config import Config
+
+    return Config(
+        apple_id="me@example.com",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        region="global",
+    )
+
+
+def _stale_flag_api(jar_value="token"):
+    class _Photos:
+        def sync_cursor(self):
+            return "cursor"
+
+    class _Jar:
+        def get(self, name):
+            return jar_value if name == "X-APPLE-WEBAUTH-TOKEN" else None
+
+    class _Session:
+        cookies = _Jar()
+
+    class _Api:
+        # 真机实况：2FA 刚过，pyicloud 的标志仍为真（未信任会话不复位）
+        requires_2fa = True
+        requires_2sa = True
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+        photos = _Photos()
+        session = _Session()
+
+    return _Api()
+
+
+def test_provided_api_with_stale_2sa_flag_is_not_cleared(tmp_path, monkeypatch):
+    """P0 回归：刚登录的对象 requires_2sa 仍为真，点预览不能被清号。"""
+
+    from igsync import pyicloud_backend as pb
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("不应重新协商会话")
+
+    monkeypatch.setattr(pb, "create_service", boom)
+
+    backend = pb.PyiCloudBackend(_stale_flag_config(tmp_path), api=_stale_flag_api())
+    backend.connect()  # 不该抛「需要二次验证」，更不该清登录态
+    assert backend.photos is not None
+
+
+def test_provided_api_missing_token_stays_restricted_not_relogin(
+    tmp_path, monkeypatch
+):
+    """provided 对象缺 webauth token → 库受限（保留登录态），不是重新登录。"""
+
+    from igsync import pyicloud_backend as pb
+    from igsync.errors import AuthRequiredError, BackendError
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("不应重新协商会话")
+
+    monkeypatch.setattr(pb, "create_service", boom)
+
+    backend = pb.PyiCloudBackend(
+        _stale_flag_config(tmp_path), api=_stale_flag_api(jar_value=None)
+    )
+    try:
+        backend.connect()
+        raise AssertionError("应当报出库访问受限")
+    except BackendError as error:
+        assert not isinstance(error, AuthRequiredError)
+        assert "照片库访问受限" in str(error)
+    except AuthRequiredError:
+        raise AssertionError("缺 token 不能清登录态") from None
+
+
+def test_ensure_web_session_recovers_via_account_login():
+    """_authenticate_with_token 补上 cookie 后返回真。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Jar:
+        def __init__(self):
+            self.has = False
+
+        def get(self, name):
+            return "token" if (name == "X-APPLE-WEBAUTH-TOKEN" and self.has) else None
+
+    class _Session:
+        cookies = _Jar()
+
+    class _Api:
+        def __init__(self):
+            self.session = _Session()
+
+        def _authenticate_with_token(self):
+            self.session.cookies.has = True
+
+    api = _Api()
+    assert pb.ensure_web_session(api) is True
+    assert api.session.cookies.get("X-APPLE-WEBAUTH-TOKEN") == "token"
+
+
+def test_ensure_web_session_gives_up_without_raising():
+    """两次交换都失败也不抛异常，只返回假 —— 绝不连带清登录态。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Jar:
+        def get(self, name):
+            return None
+
+    class _Session:
+        cookies = _Jar()
+
+    class _Api:
+        session = _Session()
+
+        def _authenticate_with_token(self):
+            raise RuntimeError("No session token available")
+
+        def trust_session(self):
+            raise RuntimeError("not trusted")
+
+    assert pb.ensure_web_session(_Api()) is False

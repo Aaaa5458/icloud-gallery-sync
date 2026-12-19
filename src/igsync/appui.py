@@ -1605,9 +1605,10 @@ function setResult(html) {
 
 function renderResult(d) {
   const r = d.last_result;
-  // 未登录时不再展示残留的「会话已失效」，避免与「请先登录」自相矛盾
-  if (!d.session_exists && d.last_error) {
-    setResult("");
+  // 未登录时不留白，也不展示残留的「会话已失效」，
+  // 至少给出「尚无同步记录 · 请先登录」。
+  if (!d.session_exists) {
+    setResult('<span class="k">尚无同步记录</span><br>请先登录后查看上次结果');
     return;
   }
   if (d.last_error) {

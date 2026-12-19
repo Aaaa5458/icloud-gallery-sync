@@ -217,3 +217,76 @@ def test_srp_failure_gives_up_after_one_retry(tmp_path, monkeypatch):
         pass
     # 只重试一次，不会无限重试
     assert calls["n"] == 2
+
+
+def test_reuse_failure_missing_webauth_is_not_relogin(tmp_path, monkeypatch):
+    """复用时报缺 X-APPLE-WEBAUTH-TOKEN 是「没建好」，不是「会话死了」。"""
+
+    import pyicloud as _pyicloud
+
+    from igsync import auth as _auth
+    from igsync.errors import AuthRequiredError, BackendError
+
+    class _Service:
+        def __init__(self, **kwargs):
+            pass
+
+        def authenticate(self):
+            raise RuntimeError("Missing X-APPLE-WEBAUTH-TOKEN cookie")
+
+        session = object()
+
+    monkeypatch.setattr(_pyicloud, "PyiCloudService", lambda **kwargs: _Service())
+    monkeypatch.setattr(_auth.time, "sleep", lambda _s: None)
+
+    config = _auth.Config(
+        apple_id="me@example.com",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        region="global",
+    )
+    try:
+        _auth.create_service(config, password=None)
+        raise AssertionError("应当抛出")
+    except BackendError as error:
+        assert not isinstance(error, AuthRequiredError)
+        assert "照片库访问受限" in str(error)
+    except AuthRequiredError:
+        raise AssertionError("缺 token 不能清登录态") from None
+
+
+def test_reuse_failure_real_token_expiry_is_relogin(tmp_path, monkeypatch):
+    """真 401 / token 失效才允许抛 AuthRequiredError（才允许清号）。"""
+
+    import pyicloud as _pyicloud
+
+    from igsync import auth as _auth
+    from igsync.errors import AuthRequiredError
+
+    class _Service:
+        def __init__(self, **kwargs):
+            pass
+
+        def authenticate(self):
+            raise RuntimeError("401 Invalid authentication token")
+
+        session = object()
+
+    monkeypatch.setattr(_pyicloud, "PyiCloudService", lambda **kwargs: _Service())
+    monkeypatch.setattr(_auth.time, "sleep", lambda _s: None)
+
+    config = _auth.Config(
+        apple_id="me@example.com",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        region="global",
+    )
+    try:
+        _auth.create_service(config, password=None)
+        raise AssertionError("应当要求重新登录")
+    except AuthRequiredError as error:
+        assert "重新登录" in str(error)

@@ -148,6 +148,22 @@ def create_service(config: Config, password: str | None = None):
                 if attempt == 1:
                     time.sleep(1.5)
         if last_error is not None:
+            message = str(last_error)
+            lowered = message.lower()
+            # 「No password set / Missing X-APPLE-WEBAUTH-TOKEN」是**复用没成功**，
+            # 不是会话失效：抛 AuthRequiredError 会被过期处理器当成死会话清 Cookie，
+            # 于是刚登录一点预览就掉登录。只有真正 token 失效才允许清。
+            if (
+                "no password set" in lowered
+                or "we bauth" in lowered.replace("-", "")
+                or "missing x-apple" in lowered
+                or "421" in message
+            ):
+                raise BackendError(
+                    "照片库访问受限（421），可能原因：Web 会话未完整建立、"
+                    "账号分区不匹配或网页访问受限。"
+                    "请重试并查看日志中的 cookie 诊断。"
+                ) from last_error
             raise AuthRequiredError(
                 f"会话已过期或不可用，请重新登录：{last_error}"
             ) from last_error
