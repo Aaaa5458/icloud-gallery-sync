@@ -809,3 +809,37 @@ def test_shard_probe_never_touches_cookie_values():
     joined = " ".join(tried)
     assert "SECRETVALUE" not in joined
     assert "token" not in joined.lower()
+
+
+def test_cookie_built_service_refuses_unfinished_2sa(tmp_path, monkeypatch):
+    """P0-3：从 cookie 新建的服务若 2SA 未完成，必须挡住照片接口。"""
+
+    from igsync import pyicloud_backend as pb
+    from igsync.errors import AuthRequiredError
+
+    class _Photos:
+        def sync_cursor(self):
+            raise AssertionError("不应触达照片接口")
+
+    class _Jar:
+        def get(self, name):
+            return "t" if name == "X-APPLE-WEBAUTH-TOKEN" else None
+
+    class _Session:
+        cookies = _Jar()
+
+    class _Api:
+        # 从 cookie 新建：未经登录流程，2SA 未完成
+        requires_2fa = False
+        requires_2sa = True
+        photos = _Photos()
+        session = _Session()
+
+    monkeypatch.setattr(pb, "create_service", lambda cfg, password=None: _Api())
+
+    backend = pb.PyiCloudBackend(_stale_flag_config(tmp_path))
+    try:
+        backend.connect()
+        raise AssertionError("应当要求完成二次验证")
+    except AuthRequiredError as error:
+        assert "二次验证" in str(error) or "重新登录" in str(error)

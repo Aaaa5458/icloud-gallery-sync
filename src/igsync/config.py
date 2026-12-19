@@ -95,6 +95,10 @@ class Config:
     media_scan_command: list[str] | None = None
     max_upload_attempts: int = 5
     auto_sync: bool = False
+    # 自动同步子开关（#3）：约束越严越省电，手动「同步一次」可无视仅充电
+    auto_wifi_only: bool = False
+    auto_charging_only: bool = False
+    auto_interval_hours: int = 24  # 6 | 12 | 24
     log_level: str = "INFO"
 
     @classmethod
@@ -132,6 +136,12 @@ class Config:
             raise ConfigError("max_upload_attempts must be at least 1")
         if not isinstance(self.auto_sync, bool):
             raise ConfigError("auto_sync must be true or false")
+        if not isinstance(self.auto_wifi_only, bool):
+            raise ConfigError("auto_wifi_only must be true or false")
+        if not isinstance(self.auto_charging_only, bool):
+            raise ConfigError("auto_charging_only must be true or false")
+        if self.auto_interval_hours not in {6, 12, 24}:
+            raise ConfigError("auto_interval_hours must be 6, 12 or 24")
         if self.log_level.upper() not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
             raise ConfigError("log_level must be DEBUG, INFO, WARNING, or ERROR")
 
