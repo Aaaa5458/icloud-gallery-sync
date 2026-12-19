@@ -336,7 +336,7 @@ def test_missing_webauth_cookie_short_circuits_to_relogin(tmp_path, monkeypatch)
 
     from igsync import pyicloud_backend as pb
     from igsync.config import Config
-    from igsync.errors import AuthRequiredError
+    from igsync.errors import AuthRequiredError, BackendError
 
     class _Jar:
         def get(self, name):
@@ -368,9 +368,13 @@ def test_missing_webauth_cookie_short_circuits_to_relogin(tmp_path, monkeypatch)
     backend = pb.PyiCloudBackend(config)
     try:
         backend.connect()
-        raise AssertionError("应当要求重新登录")
-    except AuthRequiredError as error:
-        assert str(error) == pb.RELOGIN_REQUIRED
+        raise AssertionError("应当报出库访问受限")
+    except BackendError as error:
+        # 缺 webauth token 必须保留登录态：是 BackendError 而非 AuthRequiredError
+        assert "照片库访问受限" in str(error)
+        assert not isinstance(error, AuthRequiredError)
+    except AuthRequiredError:
+        raise AssertionError("缺 token 不能清登录态") from None
 
 
 def test_auth_failure_during_preflight_is_reported_as_relogin(tmp_path, monkeypatch):
@@ -416,3 +420,31 @@ def test_auth_failure_during_preflight_is_reported_as_relogin(tmp_path, monkeypa
         # 421 必须保留登录态：是 BackendError 而不是 AuthRequiredError
         assert "照片库访问受限" in str(error)
         assert not isinstance(error, AuthRequiredError)
+
+
+def test_only_real_session_expiry_maps_to_relogin():
+    """421/缺 token 保留登录态；真 401 才允许清号。"""
+
+    from igsync import pyicloud_backend as pb
+    from igsync.errors import AuthRequiredError, BackendError
+
+    # 库访问受限 → BackendError（保留登录态）
+    restricted = pb._friendly_auth_error(
+        Exception('{"status":421,"error":"Missing X-APPLE-WEBAUTH-TOKEN cookie"}')
+    )
+    assert isinstance(restricted, BackendError)
+    assert not isinstance(restricted, AuthRequiredError)
+
+    # 真正会话失效 → AuthRequiredError（允许清号）
+    for message in (
+        "401 Unauthorized",
+        "Invalid authentication token",
+        "session_token expired",
+    ):
+        mapped = pb._friendly_auth_error(Exception(message))
+        assert isinstance(mapped, AuthRequiredError), message
+        assert str(mapped) == pb.RELOGIN_REQUIRED
+
+    # 与会话无关 → 原样返回
+    other = Exception("下载超时")
+    assert pb._friendly_auth_error(other) is other

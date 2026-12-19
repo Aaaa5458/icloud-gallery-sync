@@ -265,6 +265,43 @@ class AppWebApp(LoginWebApp):
             on_auth_error=self._expire_session,
         )
 
+    def _cookie_report(self, config) -> dict:
+        """只输出布尔与键名/域，绝不输出 cookie 值。
+
+        用于确认「重启 / 覆盖安装后关键会话 cookie 是否还在磁盘上」。
+        """
+
+        required = (
+            "X-APPLE-WEBAUTH-TOKEN",
+            "X-APPLE-WEBAUTH-USER",
+            "X-APPLE-ID-SESSION-TOKEN",
+        )
+        names: set = set()
+        domains: set = set()
+        try:
+            from http.cookiejar import LWPCookieJar
+
+            directory = Path(config.cookie_dir)
+            if directory.is_dir():
+                for path in directory.glob("*.cookiejar"):
+                    jar = LWPCookieJar(str(path))
+                    try:
+                        jar.load(ignore_discard=True, ignore_expires=True)
+                    except Exception:  # noqa: BLE001
+                        continue
+                    for cookie in jar:
+                        names.add(cookie.name)
+                        if cookie.domain:
+                            domains.add(cookie.domain)
+        except Exception:  # noqa: BLE001
+            pass
+        return {
+            "required": {k: (k in names) for k in required},
+            "cookie_count": len(names),
+            "domains": sorted(domains),
+            "region": getattr(config, "region", ""),
+        }
+
     def _expire_session(self, reason: str) -> None:
         """会话失效：清掉 Cookie 与绑定账号，直接退回重新登录。"""
 
@@ -307,6 +344,8 @@ class AppWebApp(LoginWebApp):
         data["session_notice"] = self.session_notice
         last_error = str(data.get("last_error") or "")
         data["library_restricted"] = "照片库访问受限" in last_error
+        data["adp_suspected"] = data["library_restricted"]
+        data["cookies"] = self._cookie_report(config)
         if data.get("session_exists"):
             self.session_notice = None
         try:
@@ -1557,6 +1596,11 @@ function setResult(html) {
 
 function renderResult(d) {
   const r = d.last_result;
+  // 未登录时不再展示残留的「会话已失效」，避免与「请先登录」自相矛盾
+  if (!d.session_exists && d.last_error) {
+    setResult("");
+    return;
+  }
   if (d.last_error) {
     setResult('<span class="k">上次出错：</span>\n' +
       String(d.last_error).replace(/[<>&]/g, ch =>

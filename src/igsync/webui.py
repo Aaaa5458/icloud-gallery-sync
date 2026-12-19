@@ -212,6 +212,26 @@ class LoginWebApp:
             )
             if callable(saver):
                 saver()
+            # 二.1：只打印键名与域，绝不打印值 —— 一眼看出登录是否真的
+            # 建立了 web 会话（X-APPLE-WEBAUTH-* 是后续接口的门票）。
+            jar = getattr(session, "cookies", None)
+            if jar is not None:
+                names = sorted({c.name for c in jar})
+                domains = sorted({c.domain for c in jar if c.domain})
+                required = (
+                    "X-APPLE-WEBAUTH-TOKEN",
+                    "X-APPLE-WEBAUTH-USER",
+                    "X-APPLE-ID-SESSION-TOKEN",
+                )
+                missing = [k for k in required if k not in names]
+                logger.info("会话 cookie 键名：%s", names)
+                logger.info("会话 cookie 域：%s", domains)
+                if missing:
+                    logger.warning(
+                        "登录未建立完整 web 会话，缺失关键 cookie：%s", missing
+                    )
+                else:
+                    logger.info("关键 web 会话 cookie 齐全")
         except Exception:  # noqa: BLE001
             pass
 
