@@ -92,12 +92,96 @@ def stop_sync() -> bool:
     return True
 
 
+def _elf_dynamic(path: str) -> dict:
+    """读 ELF 动态段：NEEDED / SONAME / RPATH / RUNPATH。"""
+
+    import struct as _struct
+
+    out = {"needed": [], "soname": None, "rpath": None, "runpath": None}
+    try:
+        with open(path, "rb") as fh:
+            blob = fh.read()
+    except OSError:
+        return out
+    if blob[:4] != b"\x7fELF" or blob[4] != 2:
+        return out
+    e_phoff = _struct.unpack_from("<Q", blob, 0x20)[0]
+    e_phentsize = _struct.unpack_from("<H", blob, 0x36)[0]
+    e_phnum = _struct.unpack_from("<H", blob, 0x38)[0]
+    dyn_off = dyn_size = None
+    for i in range(e_phnum):
+        o = e_phoff + i * e_phentsize
+        if _struct.unpack_from("<I", blob, o)[0] == 2:  # PT_DYNAMIC
+            dyn_off = _struct.unpack_from("<Q", blob, o + 8)[0]
+            dyn_size = _struct.unpack_from("<Q", blob, o + 0x20)[0]
+    if dyn_off is None:
+        return out
+    strtab_va = None
+    entries = []
+    off = dyn_off
+    while off < dyn_off + dyn_size:
+        tag, val = _struct.unpack_from("<QQ", blob, off)
+        if tag == 0:
+            break
+        entries.append((tag, val))
+        if tag == 5:  # DT_STRTAB
+            strtab_va = val
+        off += 16
+    if strtab_va is None:
+        return out
+    # STRAB 是虚拟地址，转成文件偏移
+    strtab_off = None
+    for i in range(e_phnum):
+        o = e_phoff + i * e_phentsize
+        if _struct.unpack_from("<I", blob, o)[0] != 1:  # PT_LOAD
+            continue
+        pv = _struct.unpack_from("<Q", blob, o + 0x10)[0]
+        pf = _struct.unpack_from("<Q", blob, o + 0x20)[0]
+        po = _struct.unpack_from("<Q", blob, o + 8)[0]
+        if pv <= strtab_va < pv + pf:
+            strtab_off = po + (strtab_va - pv)
+            break
+    if strtab_off is None:
+        return out
+
+    def read_str(v: int) -> str:
+        end = blob.index(b"\x00", strtab_off + v)
+        return blob[strtab_off + v:end].decode(errors="replace")
+
+    for tag, val in entries:
+        if tag == 1:
+            out["needed"].append(read_str(val))
+        elif tag == 14:
+            out["soname"] = read_str(val)
+        elif tag == 15:
+            out["rpath"] = read_str(val)
+        elif tag == 29:
+            out["runpath"] = read_str(val)
+    return out
+
+
+def _mapped_libffi() -> list:
+    """/proc/self/maps 里实际映射的 libffi 路径（去重）。"""
+
+    seen = []
+    try:
+        with open("/proc/self/maps", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if "libffi" in line and line.strip() not in seen:
+                    seen.append(line.strip())
+    except OSError as error:
+        return [f"读取失败：{error}"]
+    return seen
+
+
 def self_check() -> dict:
     """环境自检：Java 预加载为主，ctypes 符号可见性为辅。
 
     主检不依赖 Python 的 ctypes —— 若 _ctypes 本身损坏，这里会明确报出来，
-    而不是让自检先崩掉。
+    而不是让自检先崩掉。所有诊断输出都保留，便于一次性定位命名空间问题。
     """
+
+    import os as _os
 
     out: dict[str, object] = {
         "java_load": "未执行",
@@ -106,6 +190,10 @@ def self_check() -> dict:
         "libffi_file": "未知",
         "symbol": "未检测",
         "ctypes_import": "未检测",
+        "loaded_by": "",
+        "mapped": "",
+        "deps": "",
+        "copies": "",
     }
     try:
         from java import jclass
@@ -118,29 +206,66 @@ def self_check() -> dict:
         out["java_detail"] = f"读取 Java 状态失败：{error}"
 
     lib_dir = str(out.get("native_lib_dir") or "")
-    if lib_dir:
-        import os as _os
+    target = _os.path.join(lib_dir, "libffi.so") if lib_dir else ""
+    if target and _os.path.isfile(target):
+        out["libffi_file"] = f"存在（{_os.path.getsize(target)} 字节）"
+    elif target:
+        out["libffi_file"] = f"缺失：{target}"
 
-        target = _os.path.join(lib_dir, "libffi.so")
-        out["libffi_file"] = (
-            f"存在（{_os.path.getsize(target)} 字节）"
-            if _os.path.isfile(target)
-            else f"缺失：{target}"
-        )
+    # 找出 APK / 数据目录里所有 libffi 副本，确认加载的是哪一份
+    copies = []
+    for root in (lib_dir, _os.path.join(_os.environ.get("HOME", ""), "chaquopy")):
+        if not root or not _os.path.isdir(root):
+            continue
+        for dirpath, _dirs, files in _os.walk(root):
+            for name in files:
+                if name.startswith("libffi.so"):
+                    copies.append(_os.path.join(dirpath, name))
+    out["copies"] = "\n".join(copies) or "仅 jniLibs 一份"
 
-    # 次检：符号是否真的进入全局作用域
+    # 次检：用绝对路径 + RTLD_GLOBAL 加载，再查符号
     try:
         import ctypes
 
         out["ctypes_import"] = "正常"
         mode = getattr(ctypes, "RTLD_GLOBAL", 2)
-        ctypes.CDLL("libffi.so", mode=mode)
+        if target and _os.path.isfile(target):
+            ctypes.CDLL(target, mode=mode)
+            out["loaded_by"] = target
+        else:
+            ctypes.CDLL("libffi.so", mode=mode)
+            out["loaded_by"] = "libffi.so（按名称）"
         ctypes.c_void_p.in_dll(ctypes.CDLL(None), "ffi_type_sint8")
         out["symbol"] = "可见"
     except Exception as error:  # noqa: BLE001
-        out["ctypes_import"] = out.get("ctypes_import")
         out["symbol"] = f"不可见：{error}"
+
+    # 诊断：实际映射 + 依赖关系，用于判断是不是命名空间隔离
+    out["mapped"] = "\n".join(_mapped_libffi()) or "（未映射任何 libffi）"
+    deps = []
+    for probe in (target,):
+        if probe and _os.path.isfile(probe):
+            info = _elf_dynamic(probe)
+            deps.append(
+                f"{_os.path.basename(probe)}: NEEDED={info['needed']} "
+                f"SONAME={info['soname']} RPATH={info['rpath']} "
+                f"RUNPATH={info['runpath']}"
+            )
+    home = _os.environ.get("HOME", "")
+    for root in (_os.path.join(home, "chaquopy"), lib_dir):
+        if not root or not _os.path.isdir(root):
+            continue
+        for dirpath, _dirs, files in _os.walk(root):
+            for name in files:
+                if name.startswith(("_cffi_backend", "_ctypes")) and name.endswith(".so"):
+                    info = _elf_dynamic(_os.path.join(dirpath, name))
+                    deps.append(
+                        f"{name}: NEEDED={info['needed']} "
+                        f"RPATH={info['rpath']} RUNPATH={info['runpath']}"
+                    )
+    out["deps"] = "\n".join(deps) or "（未找到相关 .so）"
     return out
+
 
 
 def status_json() -> str:

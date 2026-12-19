@@ -734,8 +734,8 @@ p { margin:6px 0; }
 .stat-cell:nth-child(-n+2) { border-top:0; padding-top:2px; }
 .stat-cell .k { font-size:var(--fs-cap); color:var(--muted); }
 .stat-cell .v { font-size:var(--fs-metric); font-weight:650; margin-top:3px;
-                font-variant-numeric:tabular-nums; white-space:nowrap;
-                overflow:hidden; text-overflow:ellipsis; }
+                font-variant-numeric:tabular-nums; white-space:nowrap; }
+.stat-cell .v.tight { font-size:16px; letter-spacing:-.2px; }
 .stat-cell .breakdown { margin-top:4px; color:var(--muted); font-weight:400;
   font-size:var(--fs-cap); }
 .stat-line { display:flex; flex-wrap:wrap; gap:4px 14px; margin-top:var(--s2);
@@ -842,6 +842,23 @@ button.block { width:100%; }
 #log-box .WARN { color:#fbbf24; }
 #log-box .ERROR { color:#f87171; font-weight:600; }
 #log-box .DEBUG { color:#6f6f77; }
+#log-box.empty-log { display:flex; align-items:center; justify-content:center;
+  min-height:120px; color:var(--muted); font-family:inherit;
+  background:var(--card); }
+/* 浏览器自动填充会给输入框铺浅蓝底，统一掉 */
+input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--text);
+  -webkit-box-shadow: 0 0 0 1000px var(--card) inset;
+  box-shadow: 0 0 0 1000px var(--card) inset;
+  border-color: var(--line);
+  transition: background-color 9999s ease-in-out 0s;
+}
+.err-detail { margin-top:8px; font-size:var(--fs-cap); color:var(--muted); }
+.err-detail summary { cursor:pointer; color:var(--muted); }
+.err-detail pre { margin:6px 0 0; padding:9px 10px; background:var(--bg);
+  border:1px solid var(--line); border-radius:8px; white-space:pre-wrap;
+  word-break:break-all; font:11px/1.6 ui-monospace,Menlo,Consolas,monospace;
+  max-height:160px; overflow:auto; }
 .logbar { display:flex; flex-wrap:wrap; gap:var(--s1); margin-top:10px; }
 .logbar button { min-height:38px; padding:0 13px; font-size:var(--fs-cap); }
 
@@ -961,7 +978,7 @@ button.block { width:100%; }
       <div class="stat-cell"><div class="k">已去重关联</div>
         <div class="v" id="s-links">—</div></div>
       <div class="stat-cell"><div class="k">剩余空间</div>
-        <div class="v" id="s-space">—</div></div>
+        <div class="v tight" id="s-space">—</div></div>
     </div>
     <div class="stat-line">
       <span>上次同步 <b id="s-lastsync">从未</b></span>
@@ -1101,7 +1118,7 @@ button.block { width:100%; }
   <!-- ================= 日志 ================= -->
   <section class="card view" id="view-logs" hidden>
     <h2 class="sec">日志</h2>
-    <pre id="log-box">…</pre>
+    <pre id="log-box" class="empty-log">暂无日志</pre>
     <div class="logbar">
       <button type="button" id="btn-clearlog">清空显示（不影响日志文件）</button>
       <button type="button" id="btn-copylog">复制脱敏日志</button>
@@ -1132,6 +1149,10 @@ button.block { width:100%; }
       <button type="button" class="sheet-close" id="login-close">关闭</button>
     </div>
     <p id="login-msg" role="status"></p>
+    <details id="login-err-detail" class="err-detail" hidden>
+      <summary>查看详情</summary>
+      <pre id="login-err-raw"></pre>
+    </details>
 
     <div id="login-creds">
     <label>Apple ID
@@ -1207,9 +1228,34 @@ const msg = (text, kind) => {
   const other = inSheet ? $("message") : $("login-msg");
   other.textContent = "";
   other.className = "";
+  // 摘要与原始异常分开：红框里只留能照做的中文
+  const detail = $("login-err-detail");
+  if (inSheet && kind === "error" && text) {
+    const cut = text.indexOf("：");
+    $("login-msg").textContent = cut > 0 ? text.slice(0, cut + 1) : text;
+    if (text.length > $("login-msg").textContent.length) {
+      $("login-err-raw").textContent = text;
+      detail.hidden = false;
+    } else {
+      detail.hidden = true;
+    }
+    el.className = kind || "";
+    return;
+  }
+  detail.hidden = true;
   el.textContent = text || "";
   el.className = kind || "";
 };
+function fmtSpace(s) {
+  if (!s) return "—";
+  const a = fmtBytes(s.free), b = fmtBytes(s.total);
+  const ua = a.split(" ")[1] || "", ub = b.split(" ")[1] || "";
+  // 同单位时只写一次，避免 "14.2 GiB / 222.5 GiB" 被省略号截断
+  return ua && ua === ub
+    ? a.split(" ")[0] + " / " + b
+    : a + " / " + b;
+}
+
 function fmtBytes(v) {
   if (!v && v !== 0) return "—";
   let n = Number(v), units = ["B","KiB","MiB","GiB","TiB"], i = 0;
@@ -1397,8 +1443,7 @@ function renderStatus(d) {
     : "照片 " + (c.remote_photos ?? "—") + " · 视频 " + (c.remote_videos ?? "—");
   $("s-local").textContent = (c.local_present === undefined) ? "—" : c.local_present;
   $("s-links").textContent = (c.links === undefined) ? "—" : c.links;
-  $("s-space").textContent = d.space
-    ? (fmtBytes(d.space.free) + " / " + fmtBytes(d.space.total)) : "—";
+  $("s-space").textContent = d.space ? fmtSpace(d.space) : "—";
   $("s-lastsync").textContent = d.last_sync_at
     ? d.last_sync_at.slice(0, 16).replace("T", " ") : "从未";
 
@@ -2120,7 +2165,11 @@ $("twosa-cancel").addEventListener("click", async () => {
 });
 
 $("btn-clearlog").addEventListener("click", () => {
-  $("log-box").textContent = "";
+  const box = $("log-box");
+  box.textContent = "暂无日志";
+  box.classList.add("empty-log");
+  box.dataset.init = "";
+  logRaw = [];
 });
 
 refresh();

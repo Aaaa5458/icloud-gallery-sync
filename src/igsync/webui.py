@@ -13,6 +13,7 @@ import json
 import logging
 import secrets
 import threading
+import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -45,6 +46,31 @@ def _session_exists(cookie_dir: str) -> bool:
     return any(path.glob("*.cookiejar")) or any(path.glob("*.session"))
 
 
+#: Apple 拒绝 SRP 发起（-900007）时的可读解释与冷却时长。
+_SRP_REJECTED_HINT = (
+    "Apple 拒绝了本次登录（-900007）：可能是账号区域不匹配、"
+    "短时间内重试过于频繁，或 Apple 临时限制。请确认区域选择正确，"
+    "并稍等片刻再试。"
+)
+_SRP_COOLDOWN_SECONDS = 60.0
+
+
+def _login_error_text(message: str) -> str:
+    """把底层异常翻成能照做的中文，原始细节留给日志。"""
+
+    lowered = (message or "").lower()
+    if "-900007" in message or "srp" in lowered:
+        return f"登录失败：{_SRP_REJECTED_HINT}"
+    if "region" in lowered or "china" in lowered or "icloud.com.cn" in lowered:
+        return (
+            "登录失败：区域可能不匹配。国区账号请显式选择「中国大陆」，"
+            "其他地区保持「自动」。"
+        )
+    if "password" in lowered or "credential" in lowered:
+        return "登录失败：Apple ID 或密码不正确，请检查后重试。"
+    return f"登录失败：{message}"
+
+
 #: 按投递方式给出的默认提示，避免页面留白。
 _DEFAULT_2FA_NOTICE = {
     "device": "验证码已发送至受信任设备。",
@@ -64,6 +90,7 @@ class LoginWebApp:
         self.token = secrets.token_urlsafe(24)
         self.lock = threading.Lock()
         self.api: Any = None
+        self._srp_cooldown_until: float = 0.0
         # 登录成功后的已认证对象：引擎直接复用，不再依赖 Cookie 重新协商
         self.authenticated_api: Any = None
         self.stage: str | None = None  # "2fa" | "2sa"
@@ -209,6 +236,16 @@ class LoginWebApp:
         self.reset_pending()
         return {"ok": True, "warning": "\n".join(warnings) or None}
 
+    def _after_login_failure(self, message: str) -> None:
+        """登录失败：清掉半截 pending 状态，-900007 再加冷却。"""
+
+        if "-900007" in message or "srp" in message.lower():
+            self._srp_cooldown_until = time.time() + _SRP_COOLDOWN_SECONDS
+        try:
+            self.reset_pending()
+        except Exception:  # noqa: BLE001
+            pass
+
     def login(self, email: str, password: str, region: str) -> dict[str, Any]:
         email = (email or "").strip()
         region = (region or self.config.region or "auto").strip().lower()
@@ -216,6 +253,12 @@ class LoginWebApp:
             raise WebError("请填写 Apple ID 和密码。")
         if region not in {"auto", "cn", "global"}:
             raise WebError("区域参数无效。")
+        # -900007 多为连续重试触发的临时限制，先冷却，避免越试越死
+        if self._srp_cooldown_until > time.time():
+            remain = int(self._srp_cooldown_until - time.time()) + 1
+            raise WebError(
+                f"登录过于频繁，请 {remain} 秒后再试。{_SRP_REJECTED_HINT}"
+            )
         with self.lock:
             if self.stage is not None or self.api is not None:
                 raise WebError("上一次登录仍在等待验证码，请先完成或取消。")
@@ -223,9 +266,11 @@ class LoginWebApp:
             try:
                 api = create_service(temp_config, password=password)
             except (AuthRequiredError, BackendError) as error:
-                raise WebError(f"登录失败：{error}") from error
+                self._after_login_failure(str(error))
+                raise WebError(_login_error_text(str(error))) from error
             except Exception as error:  # noqa: BLE001
-                raise WebError(f"登录失败：{error}") from error
+                self._after_login_failure(str(error))
+                raise WebError(_login_error_text(str(error))) from error
             self.pending_email = email
             self.pending_region = region
             if getattr(api, "requires_2sa", False):
