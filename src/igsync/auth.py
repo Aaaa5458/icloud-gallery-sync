@@ -102,6 +102,16 @@ def create_service(config: Config, password: str | None = None):
         cls for name in connection_names if (cls := getattr(exc, name, None)) is not None
     )
     kwargs = service_kwargs(config)
+    if kwargs.get("china_mainland") is None:
+        # auto：之前会话已确认国区时，登录也从 .cn 起步，避免 accountLogin 302
+        try:
+            from .pyicloud_backend import load_session_state
+
+            saved = load_session_state(config)
+            if saved and saved.get("domain_hint") == "cn":
+                kwargs["china_mainland"] = True
+        except Exception as error:  # noqa: BLE001
+            logger.info("读取区域提示失败（不阻断）：%s", error)
     if password is not None:
         # Apple 偶发在 SRP 发起阶段直接回 400（-900007），第二次就好。
         # 只对这种明确的瞬时错误重试一次，避免把密码错误也重试成锁号。
@@ -133,6 +143,17 @@ def create_service(config: Config, password: str | None = None):
         raise BackendError(str(error)) from error
     apply_request_timeout(service)
     _prepare_service_session(service, config)
+    # 旧 cookie 文件可能只剩 session_token 而缺 X-APPLE-WEBAUTH-TOKEN（Apple
+    # 只对通过 2FA 的会话发这张票）。缺票时 authenticate() 的复用检查会直接
+    # 失败、误走 2FA 并报 No password set。先尽力把票补回来再认证。
+    try:
+        from .pyicloud_backend import PyiCloudBackend, recover_webauth_session
+
+        if not PyiCloudBackend._webauth_cookie(service):
+            logger.info("缺少 X-APPLE-WEBAUTH-TOKEN，先尝试从已有会话恢复信任票据")
+            recover_webauth_session(service)
+    except Exception as error:  # noqa: BLE001
+        logger.info("恢复信任票据失败（不阻断）：%s", error)
     # password is None：引擎/预览路径，按设计不保存密码，优先复用 cookie 会话。
     # 刚登录完立刻跑预览时，会话文件可能还没写稳；先重试一次再判定过期，
     # 否则一次瞬时失败就会让用户刚登录就被退回重新登录。
@@ -140,35 +161,39 @@ def create_service(config: Config, password: str | None = None):
     if last_error is not None:
         message = str(last_error)
         lowered = message.lower()
-        # 「No password set / Missing X-APPLE-WEBAUTH-TOKEN」是**复用没成功**，
-        # 不是会话失效：抛 AuthRequiredError 会被过期处理器当成死会话清 Cookie，
-        # 于是刚登录一点预览就掉登录。只有真正 token 失效才允许清。
+        # 「No password set」= 缺信任票据导致复用失败，不是密码错；「Missing
+        # X-APPLE-WEBAUTH-TOKEN」同理。两者都不能清 cookie（抛 AuthRequiredError
+        # 会被过期处理器当成死会话清登录态，刚登录一点预览就掉登录）。
         if (
             "no password set" in lowered
             or "we bauth" in lowered.replace("-", "")
             or "missing x-apple" in lowered
-            or "421" in message
         ):
             raise BackendError(
-                "照片库访问受限（421），可能原因：Web 会话未完整建立、"
+                "会话缺少 iCloud 信任票据（X-APPLE-WEBAUTH-TOKEN），无法读取照片库。"
+                "请在 App 内退出登录后重新登录，并在验证码步骤完成验证，"
+                "以重新获取信任票据。"
+            ) from last_error
+        if "421" in message:
+            raise BackendError(
+                "照片库访问受限（421），可能原因：缺少 iCloud 信任票据、"
                 "账号分区不匹配或网页访问受限。"
                 "请重试并查看日志中的 cookie 诊断。"
             ) from last_error
         raise AuthRequiredError(
             f"会话已过期或不可用，请重新登录：{last_error}"
         ) from last_error
-    # accountLogin 200 只建立 setup 票据，X-APPLE-WEBAUTH-TOKEN 需要访问
-    # www.icloud.com.cn 的 web 会话才下发；缺票时补建一次，并把已纠正的
-    # 国区域端点落盘，避免下次预览又从裸 setup.icloud.com 起步吃 302/421。
+    # 登录成功后仍缺信任票据时再补一次（trust / accountLogin / www 访问），
+    # 并把已纠正的国区域端点落盘，避免下次预览又从裸 setup.icloud.com 起步。
     try:
         from .pyicloud_backend import (
             PyiCloudBackend,
-            establish_web_session,
+            recover_webauth_session,
             save_session_state,
         )
 
         if not PyiCloudBackend._webauth_cookie(service):
-            establish_web_session(service)
+            recover_webauth_session(service)
         save_session_state(config, service)
     except Exception as error:  # noqa: BLE001
         logger.info("补全 web 会话 / 落盘区域状态失败（不阻断）：%s", error)
@@ -260,6 +285,25 @@ def _authenticate_with_domain_retry(
                     pass
                 time.sleep(0.5)
                 continue
+            if attempt == 1:
+                # 缺信任票据导致的 2FA/No password set：先尝试补回票再重放一次
+                try:
+                    from .pyicloud_backend import (
+                        PyiCloudBackend,
+                        recover_webauth_session,
+                    )
+
+                    if (
+                        not PyiCloudBackend._webauth_cookie(service)
+                        and recover_webauth_session(service)
+                    ):
+                        logger.info(
+                            "已补回 X-APPLE-WEBAUTH-TOKEN，重试 authenticate"
+                        )
+                        time.sleep(0.5)
+                        continue
+                except Exception as recover_error:  # noqa: BLE001
+                    logger.info("重试前恢复信任票据失败：%s", recover_error)
             break
     return last_error
 

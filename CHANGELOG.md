@@ -2,6 +2,31 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.3.12 — 2026-12-20
+
+**核心**：修复「国区域路由已修好、`accountLogin = 200` 之后仍报 421」——真正缺的是
+`X-APPLE-WEBAUTH-TOKEN` 信任票据（Apple 只对通过 2FA 的会话下发），且缺票错误被误显示成 421。
+
+### 真机日志定位
+
+- `validate` 421 响应体已能识别 `country=CN` 并切 `.cn`，`accountLogin` 拿到 200；
+- 但 `_validate_token()` 在发请求前就因 cookie jar 缺 `X-APPLE-WEBAUTH-TOKEN` 直接失败，
+  随后 pyicloud 误走 2FA 分支，在无密码的预览路径报 `No password set`；
+- 代码把 `No password set` 映射成「照片库访问受限（421）」，掩盖了真正原因。
+
+### 修复
+
+- **信任票据恢复**：新增 `recover_webauth_session()`，缺票时按正规入口依次尝试
+  `trust_session()`（`/2sv/trust` 是 Apple 重发 webauth 票的入口）→
+  `_authenticate_with_token(require_trust=False)` → 访问 www.icloud.com(.cn) 兜底；
+- **提前补票**：`create_service()` 在 `authenticate()` 之前先恢复票据；认证失败时若缺票，
+  先补票再重放一次 authenticate；
+- **不再误报 421**：`No password set` / `Missing X-APPLE-WEBAUTH-TOKEN` 现在明确提示
+  「会话缺少信任票据，请退出登录后重新登录并在验证码步骤完成验证」，不会悄悄清登录态；
+- **登录后确认票据**：`_finish()` 在测照片库前先 `ensure_web_session()` 补票；
+- **国区登录更稳**：`auto` 模式下若落盘已确认国区，登录也从 `.cn` 起步，避免 302；
+- **校验**：新增 3 个回归测试，共 149 个离线测试通过，`ruff` 与版本一致性检查通过。
+
 ## 0.3.11 — 2026-12-20
 
 **核心**：修复 0.3.10 国区识别过晚的问题——`validate` 返回 421 时 pyicloud 把响应包成异常抛出，

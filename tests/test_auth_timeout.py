@@ -252,7 +252,7 @@ def test_reuse_failure_missing_webauth_is_not_relogin(tmp_path, monkeypatch):
         raise AssertionError("应当抛出")
     except BackendError as error:
         assert not isinstance(error, AuthRequiredError)
-        assert "照片库访问受限" in str(error)
+        assert "信任票据" in str(error)
     except AuthRequiredError:
         raise AssertionError("缺 token 不能清登录态") from None
 
@@ -400,3 +400,58 @@ def test_authenticate_replays_after_domain_to_use_302(monkeypatch):
     assert _auth._authenticate_with_domain_retry(service, ()) is None
     assert len(attempts) == 2
     assert "icloud.com.cn" in attempts[1]
+
+
+def test_create_service_recovers_webauth_before_authenticate(tmp_path, monkeypatch):
+    """旧 cookie 缺 X-APPLE-WEBAUTH-TOKEN 时，必须先补票再 authenticate。"""
+
+    import pyicloud as _pyicloud
+
+    from igsync import auth as _auth
+
+    order: list[str] = []
+
+    class _Jar:
+        def __init__(self):
+            self.has = False
+
+        def get(self, name):
+            return "token" if (self.has and name == "X-APPLE-WEBAUTH-TOKEN") else None
+
+    class _Session:
+        def __init__(self):
+            self.cookies = _Jar()
+            self.headers = {}
+            self.data = {"session_token": "st"}
+
+    class _Service:
+        def __init__(self, **kwargs):
+            self.session = _Session()
+
+        def trust_session(self):
+            order.append("trust")
+            self.session.cookies.has = True
+            return True
+
+        def _authenticate_with_token(self, require_trust=True):
+            raise AssertionError("trust_session 已补回票据，不应再 accountLogin")
+
+        def authenticate(self):
+            order.append("authenticate")
+            assert self.session.cookies.has, "authenticate 前必须先补回信任票据"
+
+    monkeypatch.setattr(_pyicloud, "PyiCloudService", lambda **kwargs: _Service(**kwargs))
+    monkeypatch.setattr(_auth.time, "sleep", lambda _s: None)
+
+    config = _auth.Config(
+        apple_id="me@example.com",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        region="global",
+    )
+
+    service = _auth.create_service(config, password=None)
+    assert service is not None
+    assert order == ["trust", "authenticate"]

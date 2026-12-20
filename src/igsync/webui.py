@@ -352,6 +352,14 @@ class LoginWebApp:
     def _finish(self, api: Any) -> dict[str, Any]:
         warnings: list[str] = []
         cursor_warning = None
+        # 登录/2FA 后先确认信任票据 X-APPLE-WEBAUTH-TOKEN 已在 jar 里：
+        # 缺票时 sync_cursor 必 421，先补票再测照片库。
+        try:
+            from .pyicloud_backend import ensure_web_session
+
+            ensure_web_session(api)
+        except Exception as error:  # noqa: BLE001
+            logger.info("登录后确认信任票据失败（不阻断）：%s", error)
         try:
             api.photos.sync_cursor()
         except Exception as error:  # noqa: BLE001

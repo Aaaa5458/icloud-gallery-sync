@@ -77,9 +77,9 @@ RELOGIN_REQUIRED = "会话已失效，请重新登录。"
 
 #: 421 的中性提示：不预设结论，给出可能原因与下一步。
 _LIBRARY_RESTRICTED = (
-    "照片库访问受限（421），可能原因：Web 会话未建立完整、"
+    "照片库访问受限（421），可能原因：缺少 iCloud 信任票据（X-APPLE-WEBAUTH-TOKEN）、"
     "账号分区不匹配、或 iCloud 网页访问开关未开启。"
-    "请点重试，并查看日志中的 cookie 诊断。"
+    "请点重试并查看日志中的 cookie 诊断；若反复失败，请退出登录后重新登录并在验证码步骤完成验证。"
 )
 
 #: 只有命中这些特征才归因为高级数据保护（否则就是误导）。
@@ -687,37 +687,78 @@ def _complete_session_init(api: Any) -> bool:
     return PyiCloudBackend._webauth_cookie(api)
 
 
-def ensure_web_session(api: Any) -> bool:
-    """缺 X-APPLE-WEBAUTH-TOKEN 时，手动补全 web 会话。
+def recover_webauth_session(api: Any) -> bool:
+    """缺 X-APPLE-WEBAUTH-TOKEN 时，按「正规入口优先」把票补回来。
 
-    顺序：先重放 setup 的 accountLogin / trust 交换，再**访问 www.icloud.com
-    建立 web 会话**（真正的门票来源）。绝不抛异常，只返回补全后 cookie 是否
-    存在 —— 缺票不等于会话失效，绝不能借此清登录态。
+    Apple 只对通过 2FA/信任流程的会话下发这张票（pyicloud 注释实证：跳过
+    2FA 的会话 Apple 不发 X-APPLE-WEBAUTH-TOKEN，validate 直接 421）。
+    覆盖安装沿用的旧 cookie 文件可能只剩 session_token 而缺票，于是
+    authenticate() 的复用检查立刻失败、误走 2FA 并报 No password set。
+
+    顺序（全程 try，绝不抛异常，缺票不等于会话失效，绝不能清登录态）：
+      1. ``trust_session()``：GET ``/2sv/trust`` 是 Apple 重发 webauth 票的
+         正规入口（2FA 验证成功时 pyicloud 内部也走这一步）；
+      2. ``_authenticate_with_token(require_trust=False)``：用持久化的
+         session_token / trust_token 刷新 dsInfo 与 webservices；
+      3. 访问 www.icloud.com(.cn) 兜底。
+
+    返回是否最终在 cookie jar 里拿到了 X-APPLE-WEBAUTH-TOKEN。
     """
 
     log = logging.getLogger("igsync")
     if PyiCloudBackend._webauth_cookie(api):
         return True
-    for name in ("_authenticate_with_token", "trust_session"):
-        fn = getattr(api, name, None)
-        if not callable(fn):
-            continue
+    session = getattr(api, "session", None)
+    if session is None:
+        return False
+    trust = getattr(api, "trust_session", None)
+    if callable(trust):
         try:
-            fn()
+            trust()
         except Exception as error:  # noqa: BLE001
-            log.info("web 会话补全 %s 失败：%s", name, error)
+            log.info("trust_session 恢复票据失败：%s", error)
         if PyiCloudBackend._webauth_cookie(api):
-            log.info("web 会话已补全（%s）", name)
+            log.info("已通过 trust_session 恢复 X-APPLE-WEBAUTH-TOKEN")
             return True
-    # 票据真正的来源：www.icloud.com 的 web 会话
-    ok, codes = establish_web_session(api)
-    if not ok:
-        # 仍缺票：补 validate 与 webservices 初始化，逼出剩余的会话交换
-        ok = _complete_session_init(api)
-    if ok:
-        log.info("web 会话已补全（www 访问）状态 %s", ",".join(codes))
+    refresh = getattr(api, "_authenticate_with_token", None)
+    if callable(refresh):
+        try:
+            try:
+                refresh(require_trust=False)
+            except TypeError:
+                # 兼容不接受该关键字参数的旧签名
+                refresh()
+        except Exception as error:  # noqa: BLE001
+            log.info("_authenticate_with_token 恢复失败：%s", error)
+        if PyiCloudBackend._webauth_cookie(api):
+            log.info("已通过 accountLogin 恢复 X-APPLE-WEBAUTH-TOKEN")
+            return True
+    try:
+        ok, codes = establish_web_session(api)
+        if not ok:
+            _complete_session_init(api)
+    except Exception as error:  # noqa: BLE001
+        log.info("访问 www.icloud.com 恢复票据失败：%s", error)
+    got = PyiCloudBackend._webauth_cookie(api)
+    if got:
+        log.info("已通过 www 访问恢复 X-APPLE-WEBAUTH-TOKEN")
+    return got
+
+
+def ensure_web_session(api: Any) -> bool:
+    """缺 X-APPLE-WEBAUTH-TOKEN 时，手动补全 web 会话。
+
+    交给 :func:`recover_webauth_session`：先 ``trust_session`` 重发信任票，
+    再 accountLogin 刷新，最后 www 访问兜底。绝不抛异常，只返回补全后
+    cookie 是否存在 —— 缺票不等于会话失效，绝不能借此清登录态。
+    """
+
+    log = logging.getLogger("igsync")
+    if PyiCloudBackend._webauth_cookie(api):
         return True
-    log.warning("web 会话补全失败，状态序列：%s", ",".join(codes) or "无")
+    if recover_webauth_session(api):
+        return True
+    log.warning("web 会话补全失败，cookie 键：%s", _cookie_presence(api))
     return False
 
 

@@ -1337,3 +1337,82 @@ def test_alternate_endpoint_respects_confirmed_domain():
     pb.PyiCloudBackend(None)._alternate_setup_endpoint(api)
     assert api._setup_endpoint == "https://setup.icloud.com.cn/setup/ws/1"
 
+
+
+def test_recover_webauth_session_prefers_trust_session():
+    """缺票时先走 trust_session（2FA 信任入口），拿到票即返回，不再打 www。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Jar:
+        def __init__(self):
+            self.has = False
+
+        def get(self, name):
+            return "t" if (self.has and name == "X-APPLE-WEBAUTH-TOKEN") else None
+
+    class _Session:
+        def __init__(self):
+            self.cookies = _Jar()
+            self.web_hits = 0
+
+        def get(self, url, **kwargs):
+            self.web_hits += 1
+            return _Resp(200)
+
+    class _Api:
+        def __init__(self):
+            self.session = _Session()
+            self.trust_calls = 0
+
+        def trust_session(self):
+            self.trust_calls += 1
+            self.session.cookies.has = True
+            return True
+
+        def _authenticate_with_token(self, require_trust=True):
+            raise AssertionError("trust_session 已发下票据，不应再 accountLogin")
+
+    api = _Api()
+    assert pb.recover_webauth_session(api) is True
+    assert api.trust_calls == 1
+    assert api.session.web_hits == 0
+
+
+def test_recover_webauth_session_refreshes_without_trust_requirement():
+    """trust_session 失败时，用持久 session_token 刷新 accountLogin（不要求 trust）。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Jar:
+        def __init__(self):
+            self.has = False
+
+        def get(self, name):
+            return "t" if (self.has and name == "X-APPLE-WEBAUTH-TOKEN") else None
+
+    class _Session:
+        def __init__(self):
+            self.cookies = _Jar()
+            self.web_hits = 0
+
+        def get(self, url, **kwargs):
+            self.web_hits += 1
+            return _Resp(200)
+
+    class _Api:
+        def __init__(self):
+            self.session = _Session()
+            self.refresh_calls = []
+
+        def trust_session(self):
+            raise RuntimeError("not trusted")
+
+        def _authenticate_with_token(self, require_trust=True):
+            self.refresh_calls.append(require_trust)
+            self.session.cookies.has = True
+
+    api = _Api()
+    assert pb.recover_webauth_session(api) is True
+    assert api.refresh_calls == [False]
+    assert api.session.web_hits == 0
