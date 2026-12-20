@@ -2,6 +2,40 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.3.6 — 2026-12-20
+
+点预览无反应、状态停「空闲」、日志停在 accountLogin。**两处缺口**。
+
+### 缺口一：任务完全不可观测
+
+`_run` 之前没有任何阶段日志，任务卡住时**看不出卡在哪**。
+现在记录：**启动 → 连接 iCloud → 连接完成 → 扫描照片库 → 结束**，
+任何异常都写进「上次结果」，并附 **421 诊断摘要**
+（`setup=… partition=… region=… 已获票据=…`），
+检测到未接受新条款时追加提示「请先在浏览器登录 icloud.com 检查并接受最新条款」。
+
+### 缺口二：`request_raw` 这条路完全没日志
+
+pyicloud 的请求走 `session.request` **和** `session.request_raw` 两条路，
+而我只包装了 `request` —— **一整条请求路径没日志**，所以"无后续请求记录"。
+现在两条都包装，并清掉了旧的重复包装代码。
+
+### 其余按清单
+
+- **web 会话强制补全**：`/` → `/home` → `/photos` 全程跟随重定向；
+  每次请求后打印关键 cookie 存在性（只布尔）；
+  仍缺票时补 `setup/ws/1/validate` 与 `webservices` 初始化；
+- **User-Agent**：统一稳定浏览器 UA（Chrome/Safari on macOS），
+  诊断记录当前 UA；
+- **条款检查**：诊断含 `terms_pending`，受限时给出浏览器接受条款的提示；
+- **分区前置**：`detect_partition`/`apply_partition` 在 accountLogin 之前 ✓，
+  每步日志记完整 URL + 状态码 + 分区头。
+
+### 校验
+
+- **130 个离线测试通过**（+2），`ruff` 全过；
+- 新增测试：UA 设置、`request` 与 `request_raw` 双路径均记录。
+
 ## 0.3.5 — 2026-12-20
 
 2FA 已通过但仍 421。**根因是分区切换时序太晚**。
