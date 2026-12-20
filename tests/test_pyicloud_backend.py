@@ -716,7 +716,8 @@ def test_establish_web_session_reports_status_codes():
 
     ok, codes = pb.establish_web_session(_Api())
     assert ok is False
-    assert codes == ["/:403", "/home:403"]
+    # web 会话序列：首页 → /home → /photos
+    assert codes == ["/:403", "/home:403", "/photos:403"]
 
 
 def test_shard_probe_switches_to_working_partition():
@@ -843,3 +844,132 @@ def test_cookie_built_service_refuses_unfinished_2sa(tmp_path, monkeypatch):
         raise AssertionError("应当要求完成二次验证")
     except AuthRequiredError as error:
         assert "二次验证" in str(error) or "重新登录" in str(error)
+
+
+class _HdrResp:
+    def __init__(self, code=200, headers=None):
+        self.status_code = code
+        self.headers = headers or {}
+
+
+class _NoCookieJar:
+    def get(self, name):
+        return None
+
+    def __iter__(self):
+        return iter(())
+
+
+class _NamedJar:
+    def __init__(self, names):
+        self._names = list(names)
+
+    def __iter__(self):
+        class _C:
+            def __init__(self, name):
+                self.name = name
+
+        for n in self._names:
+            yield _C(n)
+
+
+def test_detect_partition_reads_header():
+    """第1点：从 x-apple-user-partition 响应头读真实分区（421 也带）。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Session:
+        cookies = _NoCookieJar()
+
+        def post(self, url, data=None, timeout=25):
+            return _HdrResp(421, {"x-apple-user-partition": "24",
+                                  "X-Apple-Request-UUID": "abc"})
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+        session = _Session()
+
+    partition, diag = pb.detect_partition(_Api())
+    assert partition == "24"
+    assert "partition=24" in diag
+    assert "validate=421" in diag
+
+
+def test_detect_partition_case_insensitive_and_missing():
+    from igsync import pyicloud_backend as pb
+
+    class _S1:
+        cookies = _NoCookieJar()
+
+        def post(self, url, data=None, timeout=25):
+            return _HdrResp(200, {"X-APPLE-USER-PARTITION": "7"})
+
+    class _Api1:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+        session = _S1()
+
+    assert pb.detect_partition(_Api1())[0] == "7"
+
+    class _S2:
+        cookies = _NoCookieJar()
+
+        def post(self, url, data=None, timeout=25):
+            return _HdrResp(200, {})
+
+    class _Api2:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+        session = _S2()
+
+    assert pb.detect_partition(_Api2())[0] is None
+
+
+def test_apply_partition_rewrites_setup_endpoint():
+    """第1点：按分区把 setup 端点修正到 p{N}-setup 主机。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+
+    api = _Api()
+    new = pb.apply_partition(api, "24")
+    assert new == "https://p24-setup.icloud.com/setup/ws/1"
+    assert api._setup_endpoint == new
+    assert api._igsync_partition == "24"
+    assert api._igsync_original_endpoint == "https://setup.icloud.com/setup/ws/1"
+
+
+def test_apply_partition_keeps_china_host():
+    from igsync import pyicloud_backend as pb
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com.cn/setup/ws/1"
+
+    api = _Api()
+    assert pb.apply_partition(api, "3") == "https://p3-setup.icloud.com.cn/setup/ws/1"
+
+
+def test_verify_web_cookies_reports_presence_not_values():
+    """第2/5点：只报键名存在性与是否落盘，绝不含值。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Session:
+        def __init__(self):
+            self.cookies = _NamedJar(["X-APPLE-WEBAUTH-TOKEN"])
+            self.saved = 0
+
+        def _save_session_data(self):
+            self.saved += 1
+
+    class _Api:
+        def __init__(self):
+            self.session = _Session()
+
+    api = _Api()
+    report = pb.verify_web_cookies(api)
+    assert report["cookies"]["X-APPLE-WEBAUTH-TOKEN"] is True
+    assert report["cookies"]["X-APPLE-WEBAUTH-USER"] is False
+    assert report["persisted"] is True
+    assert report["all_present"] is False
+    assert "SECRET" not in str(report)

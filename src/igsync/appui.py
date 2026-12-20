@@ -290,6 +290,17 @@ class AppWebApp(LoginWebApp):
         except Exception as error:  # noqa: BLE001
             logger.info("auto schedule sync failed: %s", error)
 
+    @staticmethod
+    def _cookie_presence_safe(api) -> dict:
+        """关键 webauth 票是否存在（只布尔/键名）。"""
+
+        try:
+            from .pyicloud_backend import _cookie_presence
+
+            return _cookie_presence(api) if api is not None else {}
+        except Exception:  # noqa: BLE001
+            return {}
+
     def _cookie_report(self, config) -> dict:
         """只输出布尔与键名/域，绝不输出 cookie 值。
 
@@ -403,6 +414,9 @@ class AppWebApp(LoginWebApp):
         data["trusted_session"] = bool(
             getattr(api, "is_trusted_session", False)
         ) if api is not None else False
+        # 分区：x-apple-user-partition 实际值 + 当前 setup 端点，定位 421 路由
+        data["partition"] = str(getattr(api, "_igsync_partition", "") or "")
+        data["web_tickets"] = self._cookie_presence_safe(api)
         if data.get("session_exists"):
             self.session_notice = None
         try:

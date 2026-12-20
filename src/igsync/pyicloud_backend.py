@@ -140,6 +140,68 @@ def _web_home_url(api: Any) -> str:
 #: 有限的分片候选：盲试整段代价过高，只试常见序号并限制数量。
 _SHARD_CANDIDATES = (0, 1, 24, 25, 26)
 
+#: Apple 用这个响应头告诉客户端该账号落在哪个分区
+_PARTITION_HEADER = "x-apple-user-partition"
+
+
+def detect_partition(api: Any) -> tuple[str | None, str]:
+    """向 setup 端点发 validate，读 x-apple-user-partition 响应头。
+
+    账号分区决定后续请求该路由到哪个 p{N}-setup 主机，是 421 的常见根因。
+    **即使响应体是 421，响应头仍会带这个值**，所以不用等认证成功。
+    返回 (partition 值, 诊断串) —— 只含状态码与分区值，不含任何 cookie。
+    """
+
+    log = logging.getLogger("igsync")
+    session = getattr(api, "session", None)
+    setup = str(getattr(api, "_setup_endpoint", "") or "")
+    if session is None or not setup:
+        return None, "无 session/setup 端点"
+    try:
+        resp = session.post(f"{setup}/validate", data="null", timeout=25)
+        code = getattr(resp, "status_code", "?")
+    except Exception as error:  # noqa: BLE001
+        log.info("分区探测请求失败：%s", error)
+        return None, f"validate=ERR({type(error).__name__})"
+    partition = None
+    headers = getattr(resp, "headers", None) or {}
+    try:
+        items = headers.items()
+    except AttributeError:
+        items = []
+    for key, value in items:
+        if str(key).lower() == _PARTITION_HEADER:
+            partition = str(value).strip()
+            break
+    log.info("分区探测：validate=%s, %s=%s", code, _PARTITION_HEADER, partition)
+    return partition, f"validate={code},{_PARTITION_HEADER}={partition}"
+
+
+def apply_partition(api: Any, partition: str | None) -> str:
+    """把 setup 端点修正到 p{N}-setup 主机。返回修正后的端点。"""
+
+    current = str(getattr(api, "_setup_endpoint", "") or "")
+    if not partition or not current:
+        return current
+    match = re.match(r"^(https://)(setup\.icloud\.com(?:\.cn)?)(/.*)$", current)
+    if match is None:
+        return current
+    prefix, host, rest = match.groups()
+    new_host = host.replace("setup.icloud.com", f"p{partition}-setup.icloud.com")
+    if new_host == host:
+        return current
+    new_endpoint = f"{prefix}{new_host}{rest}"
+    try:
+        api._setup_endpoint = new_endpoint
+        api._igsync_original_endpoint = current
+        api._igsync_partition = str(partition)
+    except Exception:  # noqa: BLE001
+        pass
+    logging.getLogger("igsync").info(
+        "分区端点已修正：%s → %s (partition=%s)", current, new_endpoint, partition
+    )
+    return new_endpoint
+
 
 def probe_shard_endpoint(api: Any) -> tuple[bool, list[str]]:
     """421 时探测 p{N}-setup 分片主机，找到可用的就切换过去。
@@ -162,6 +224,24 @@ def probe_shard_endpoint(api: Any) -> tuple[bool, list[str]]:
         return False, []
     prefix, host, rest = match.groups()
     tried: list[str] = []
+    # 已知分区优先：detect_partition 读到的值直接用，不用盲试
+    known = str(getattr(api, "_igsync_partition", "") or "")
+    if known:
+        new_host = host.replace("setup.icloud.com", f"p{known}-setup.icloud.com")
+        if new_host != host:
+            candidate = f"{prefix}{new_host}{rest}"
+            try:
+                api._setup_endpoint = candidate
+                api._igsync_original_endpoint = current
+                ok, codes = establish_web_session(api)
+                tried.append(f"p{known}:{'ok' if ok else '/'.join(codes) or 'none'}")
+                if ok:
+                    log.info("已知分区已切换：%s → %s", current, candidate)
+                    _record_shard_diag(api, tried)
+                    return True, tried
+            except Exception as error:  # noqa: BLE001
+                tried.append(f"p{known}:ERR")
+                log.info("已知分区 %s 失败：%s", candidate, error)
     for index in _SHARD_CANDIDATES:
         new_host = host.replace("setup.icloud.com", f"p{index}-setup.icloud.com")
         if new_host == host:
@@ -200,6 +280,47 @@ def _record_shard_diag(api: Any, tried: list[str]) -> None:
         pass
 
 
+#: 三个关键 webauth 票
+_WEB_TICKETS = (
+    "X-APPLE-WEBAUTH-TOKEN",
+    "X-APPLE-WEBAUTH-USER",
+    "X-APPLE-ID-SESSION-TOKEN",
+)
+
+
+def _cookie_presence(api: Any) -> dict:
+    """关键 cookie 键名是否存在（只布尔/键名，绝不打印值）。"""
+
+    jar = getattr(getattr(api, "session", None), "cookies", None)
+    present: dict[str, bool] = {}
+    if jar is None:
+        return {k: False for k in _WEB_TICKETS}
+    try:
+        names = {str(c.name) for c in jar}
+    except Exception:  # noqa: BLE001
+        names = set()
+    for key in _WEB_TICKETS:
+        present[key] = key in names
+    return present
+
+
+def verify_web_cookies(api: Any) -> dict:
+    """确认关键 cookie 已写入 jar 并落盘（不打印任何值）。"""
+
+    presence = _cookie_presence(api)
+    session = getattr(api, "session", None)
+    persisted = False
+    try:
+        saver = getattr(session, "_save_session_data", None)
+        if callable(saver):
+            saver()  # 强制落盘一次
+            persisted = True
+    except Exception:  # noqa: BLE001
+        pass
+    return {"cookies": presence, "persisted": persisted,
+            "all_present": all(presence.values())}
+
+
 def _record_web_diag(api: Any, home: str, codes: list[str]) -> None:
     """把 web 会话诊断挂到 api 上，供 /api/status 读取（只含主机与状态码）。"""
 
@@ -229,7 +350,9 @@ def establish_web_session(api: Any) -> tuple[bool, list[str]]:
         return False, []
     home = _web_home_url(api)
     codes: list[str] = []
-    for path in ("/", "/home"):
+    # 完整 web 会话序列：首页 → /home → /photos，全程跟随重定向，
+    # 让 Apple 把 X-APPLE-WEBAUTH-* 逐站下发并由 _save_session_data 落盘。
+    for path in ("/", "/home", "/photos"):
         url = home + path
         try:
             resp = session.get(url, allow_redirects=True, timeout=25)
@@ -237,11 +360,14 @@ def establish_web_session(api: Any) -> tuple[bool, list[str]]:
         except Exception as error:  # noqa: BLE001
             codes.append(f"{path}:ERR")
             log.info("web 会话建立失败 %s：%s", url, error)
+        got = _cookie_presence(api)
+        log.info("web 访问 %s 后 cookie：%s", path, got)
         if PyiCloudBackend._webauth_cookie(api):
             log.info("web 会话已建立（%s）状态 %s", url, ",".join(codes))
             _record_web_diag(api, home, codes)
             return True, codes
     _record_web_diag(api, home, codes)
+    log.warning("web 会话仍未建立，cookie：%s", _cookie_presence(api))
     return PyiCloudBackend._webauth_cookie(api), codes
 
 
@@ -333,6 +459,13 @@ class PyiCloudBackend:
         provided = api is not None
         if api is None:
             api = create_service(self.config, password=None)
+        # 【最高优先级】账号分区：从 validate 响应头读 x-apple-user-partition，
+        # 把 setup 端点修正到 p{N}-setup 主机。路由错服务器就是 421 的头号原因，
+        # 必须在任何补全/盲试之前先纠对路由。
+        _partition, _pdiag = detect_partition(api)
+        if _partition:
+            apply_partition(api, _partition)
+        logging.getLogger("igsync").info("分区诊断：%s", _pdiag)
         if not self._webauth_cookie(api):
             # 登录从不校验这个 cookie，缺了要到调接口时才炸；先试着补一次
             logging.getLogger("igsync").warning(
