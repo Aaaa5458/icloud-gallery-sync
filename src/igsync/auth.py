@@ -147,10 +147,17 @@ def create_service(config: Config, password: str | None = None):
     # 只对通过 2FA 的会话发这张票）。缺票时 authenticate() 的复用检查会直接
     # 失败、误走 2FA 并报 No password set。先尽力把票补回来再认证。
     try:
-        from .pyicloud_backend import PyiCloudBackend, recover_webauth_session
+        from .pyicloud_backend import (
+            _webauth_cookie_usable,
+            recover_webauth_session,
+            session_diagnostics,
+        )
 
-        if not PyiCloudBackend._webauth_cookie(service):
-            logger.info("缺少 X-APPLE-WEBAUTH-TOKEN，先尝试从已有会话恢复信任票据")
+        if not _webauth_cookie_usable(service):
+            logger.info(
+                "缺少可用的 X-APPLE-WEBAUTH-TOKEN，先尝试从已有会话恢复信任票据：%s",
+                session_diagnostics(service),
+            )
             recover_webauth_session(service)
     except Exception as error:  # noqa: BLE001
         logger.info("恢复信任票据失败（不阻断）：%s", error)
@@ -169,10 +176,16 @@ def create_service(config: Config, password: str | None = None):
             or "we bauth" in lowered.replace("-", "")
             or "missing x-apple" in lowered
         ):
+            try:
+                from .pyicloud_backend import session_diagnostics
+
+                logger.warning("信任票据缺失诊断：%s", session_diagnostics(service))
+            except Exception:  # noqa: BLE001
+                pass
             raise BackendError(
                 "会话缺少 iCloud 信任票据（X-APPLE-WEBAUTH-TOKEN），无法读取照片库。"
-                "请在 App 内退出登录后重新登录，并在验证码步骤完成验证，"
-                "以重新获取信任票据。"
+                "请点上方「重新登录」，输入密码并在验证码步骤完成验证，"
+                "即可重新获取信任票据。"
             ) from last_error
         if "421" in message:
             raise BackendError(
@@ -187,12 +200,12 @@ def create_service(config: Config, password: str | None = None):
     # 并把已纠正的国区域端点落盘，避免下次预览又从裸 setup.icloud.com 起步。
     try:
         from .pyicloud_backend import (
-            PyiCloudBackend,
+            _webauth_cookie_usable,
             recover_webauth_session,
             save_session_state,
         )
 
-        if not PyiCloudBackend._webauth_cookie(service):
+        if not _webauth_cookie_usable(service):
             recover_webauth_session(service)
         save_session_state(config, service)
     except Exception as error:  # noqa: BLE001
@@ -289,12 +302,12 @@ def _authenticate_with_domain_retry(
                 # 缺信任票据导致的 2FA/No password set：先尝试补回票再重放一次
                 try:
                     from .pyicloud_backend import (
-                        PyiCloudBackend,
+                        _webauth_cookie_usable,
                         recover_webauth_session,
                     )
 
                     if (
-                        not PyiCloudBackend._webauth_cookie(service)
+                        not _webauth_cookie_usable(service)
                         and recover_webauth_session(service)
                     ):
                         logger.info(

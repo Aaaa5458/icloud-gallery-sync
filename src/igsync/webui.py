@@ -48,6 +48,45 @@ def _session_exists(cookie_dir: str) -> bool:
     return any(path.glob("*.cookiejar")) or any(path.glob("*.session"))
 
 
+def drop_stale_untrusted_session(cookie_dir: str) -> int:
+    """删除缺少 X-APPLE-WEBAUTH-TOKEN 的旧会话文件，返回删除数量。
+
+    Apple 只对通过 2FA 信任流程的会话下发这张票。旧 cookie 文件若只剩
+    session_token，重新登录时仍会先沿用它，导致 accountLogin 200 但
+    hsaTrustedBrowser=false、继续 421。重新登录前只清掉这类坏会话，
+    完好的登录态（有票）一律不动。
+    """
+
+    removed = 0
+    directory = Path(cookie_dir)
+    if not directory.is_dir():
+        return 0
+    try:
+        from http.cookiejar import LWPCookieJar
+    except Exception:  # noqa: BLE001
+        return 0
+    for jar_path in directory.glob("*.cookiejar"):
+        try:
+            jar = LWPCookieJar(str(jar_path))
+            jar.load(ignore_discard=True, ignore_expires=True)
+            has_ticket = any(
+                cookie.name == "X-APPLE-WEBAUTH-TOKEN" for cookie in jar
+            )
+        except Exception:  # noqa: BLE001
+            continue
+        if has_ticket:
+            continue
+        session_path = jar_path.with_name(jar_path.name[: -len(".cookiejar")] + ".session")
+        for path in (jar_path, session_path):
+            try:
+                if path.is_file():
+                    path.unlink()
+                    removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 #: Apple 拒绝 SRP 发起（-900007）时的可读解释与冷却时长。
 _SRP_REJECTED_HINT = (
     "Apple 拒绝了本次登录（-900007）：可能是账号区域不匹配、"
@@ -516,6 +555,14 @@ class LoginWebApp:
             if self.stage is not None or self.api is not None:
                 raise WebError("上一次登录仍在等待验证码，请先完成或取消。")
             temp_config = replace(self.config, apple_id=email, region=region)
+            # 旧会话缺 X-APPLE-WEBAUTH-TOKEN 时先清掉它：沿用坏 cookie 会
+            # 让新登录继续 accountLogin 200 但不被信任，永远拿不到新票。
+            try:
+                removed = drop_stale_untrusted_session(self.config.cookie_dir)
+                if removed:
+                    logger.info("重新登录前清理了缺信任票据的旧会话文件：%d 个", removed)
+            except Exception as error:  # noqa: BLE001
+                logger.info("清理坏会话失败（不阻断）：%s", error)
             try:
                 api = create_service(temp_config, password=password)
             except (AuthRequiredError, BackendError) as error:

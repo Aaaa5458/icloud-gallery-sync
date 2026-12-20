@@ -449,9 +449,16 @@ class AppWebApp(LoginWebApp):
         from . import __version__ as _version
 
         data["version"] = _version
-        data["session_notice"] = self.session_notice
         last_error = str(data.get("last_error") or "")
         data["library_restricted"] = "照片库访问受限" in last_error
+        # 缺信任票据与 421 不同：会话文件还在（界面显示已登录），
+        # 但 Apple 没发 web 票；必须重新走密码+验证码，不能只重试。
+        needs_relogin = (
+            "信任票据" in last_error
+            or "X-APPLE-WEBAUTH-TOKEN" in last_error
+            or "会话已过期" in last_error
+        )
+        data["needs_relogin"] = needs_relogin
         data["adp_suspected"] = data["library_restricted"]
         data["cookies"] = self._cookie_report(config)
         # 覆盖安装/重启后旧文件权限可能被还原，读状态时顺手收紧
@@ -490,8 +497,14 @@ class AppWebApp(LoginWebApp):
         data["cookie_jar"] = self._cookie_jar_report_safe(api)
         data["user_agent"] = _user_agent_of(api)
         data["terms_pending"] = _terms_pending(api)
-        if data.get("session_exists"):
+        if needs_relogin:
+            if not self.session_notice:
+                self.session_notice = (
+                    "会话缺少 iCloud 信任票据，请重新登录并在验证码步骤完成验证"
+                )
+        elif data.get("session_exists"):
             self.session_notice = None
+        data["session_notice"] = self.session_notice
         try:
             usage = shutil.disk_usage(config.mirror_dir or str(Path.home()))
             data["space"] = {"free": usage.free, "total": usage.total}
@@ -660,6 +673,33 @@ class AppWebApp(LoginWebApp):
 
     def stop_job(self) -> dict[str, Any]:
         return self.controller.stop()
+
+    def _clear_last_error(self) -> None:
+        """登录/验证码成功后清掉旧的缺票错误，避免状态页继续弹重新登录。"""
+
+        try:
+            with self.controller._lock:  # noqa: SLF001 - 同模块协作
+                self.controller._last_error = None
+        except Exception:  # noqa: BLE001
+            pass
+
+    def login(self, email: str, password: str, region: str) -> dict[str, Any]:
+        result = super().login(email, password, region)
+        if result.get("ok"):
+            self._clear_last_error()
+        return result
+
+    def verify_2fa(self, code: str) -> dict[str, Any]:
+        result = super().verify_2fa(code)
+        if result.get("ok"):
+            self._clear_last_error()
+        return result
+
+    def verify_2sa(self, code: str) -> dict[str, Any]:
+        result = super().verify_2sa(code)
+        if result.get("ok"):
+            self._clear_last_error()
+        return result
 
     def logout(self) -> dict[str, Any]:
         # 注销登录要一并注销周期任务，否则下次 tick 还会拉起同步
@@ -1716,8 +1756,12 @@ function renderStatus(d) {
       lastSessionNotice = d.session_notice;
       if (!loginDismissed) {
         setLoginStep("credentials");
+        $("email").value = cfg.apple_id || "";
+        $("password").value = "";
+        $("region").value = cfg.region || "auto";
         openLoginSheet();
-        $("email").focus();
+        if ($("email").value) $("password").focus();
+        else $("email").focus();
       }
     }
   } else {
@@ -1761,6 +1805,9 @@ function renderStatus(d) {
     && !!(d.last_result && d.last_result.space_ok === false);
   // 421 库访问受限：保留登录态，但禁止继续跑，避免反复撞墙
   const restricted = !!d.library_restricted;
+  // 缺信任票据：必须重新登录+验证码，重试只会继续失败
+  const needsRelogin = !!d.needs_relogin;
+  const blocked = restricted || needsRelogin;
   $("restricted-notice").hidden = !restricted;
 
   // 失败后不能再留着「预览已开始」这种绿提示
@@ -1772,20 +1819,21 @@ function renderStatus(d) {
   $("progress").classList.toggle("busy", !!d.busy);
   if (d.busy) renderProgress(d);
 
-  $("gate-hint").hidden = logged || insufficient || restricted;
+  $("gate-hint").hidden = logged || insufficient || blocked;
   if (!logged) $("gate-hint").textContent = "请先登录 Apple 账号";
+  else if (needsRelogin) $("gate-hint").textContent = "会话缺少信任票据，请点上方「重新登录」";
   else if (restricted) $("gate-hint").textContent = "照片库访问受限，已暂停同步与预览";
   else if (insufficient) $("gate-hint").textContent = "剩余空间不足，请先释放空间或改用「只下载最近 N 天」";
-  $("btn-plan").disabled = d.busy || !logged || restricted;
+  $("btn-plan").disabled = d.busy || !logged || blocked;
   // 只有真的在传输时才叫「同步中」，预览时不能让人以为在下载
   const transferring = d.mode === "sync" || d.mode === "auto";
   $("btn-sync").textContent = transferring ? "同步中…" : "同步一次";
   $("btn-sync").classList.toggle("busy", transferring);
   $("btn-plan").textContent = d.mode === "plan" ? "预览中…" : "预览（不传输）";
-  $("btn-sync").disabled = d.busy || !logged || insufficient || restricted;
+  $("btn-sync").disabled = d.busy || !logged || insufficient || blocked;
   $("btn-auto").textContent = d.mode === "auto" ? "停止自动同步" : "开始自动同步";
   $("btn-auto").disabled = (d.busy && d.mode !== "auto")
-    || !logged || insufficient || restricted;
+    || !logged || insufficient || blocked;
   $("acct-switch").disabled = !logged;
   $("acct-logout").disabled = !logged;
 
@@ -1793,6 +1841,8 @@ function renderStatus(d) {
     $("headline").textContent = "等待验证码，输入后即可完成登录。";
   } else if (!logged) {
     $("headline").textContent = "先登录 Apple 账号，再设置同步范围。";
+  } else if (needsRelogin) {
+    $("headline").textContent = "会话缺少信任票据，请重新登录并在验证码步骤完成验证。";
   } else if (restricted) {
     $("headline").textContent = "已登录，但照片库访问受限，同步与预览已暂停。";
   } else if (d.busy) {
@@ -1848,9 +1898,12 @@ function renderResult(d) {
     return;
   }
   if (d.last_error) {
+    const hint = d.needs_relogin
+      ? '\n\n<span class="k">需要重新验证：</span>请点上方「重新登录」，输入密码并在验证码步骤完成验证。'
+      : '';
     setResult('<span class="k">上次出错：</span>\n' +
       String(d.last_error).replace(/[<>&]/g, ch =>
-        ({"<":"&lt;",">":"&gt;","&":"&amp;"}[ch])));
+        ({"<":"&lt;",">":"&gt;","&":"&amp;"}[ch])) + hint);
     return;
   }
   if (!r) {
@@ -2162,18 +2215,26 @@ $("restricted-retry").addEventListener("click", () => {
 });
 
 $("session-relogin").addEventListener("click", () => {
+  const cfg = (statusData && statusData.config) || {};
   loginDismissed = false;
-  $("email").value = "";
+  $("email").value = cfg.apple_id || "";
   $("password").value = "";
+  $("region").value = cfg.region || "auto";
+  setLoginStep("credentials");
+  msg("旧会话缺少信任票据：请重新输入密码，并在验证码步骤完成验证。", "");
   openLoginSheet();
-  $("email").focus();
+  if ($("email").value) $("password").focus();
+  else $("email").focus();
 });
 
 // 设置页：账号
 $("set-add").addEventListener("click", () => {
+  const cfg = (statusData && statusData.config) || {};
   loginDismissed = false;
   $("email").value = "";
   $("password").value = "";
+  $("region").value = cfg.region || "auto";
+  setLoginStep("credentials");
   openLoginSheet();
   $("email").focus();
 });

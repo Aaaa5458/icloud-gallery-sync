@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .auth import create_service
 from .config import Config
@@ -594,6 +595,66 @@ def _cookie_presence(api: Any) -> dict:
     return present
 
 
+def _webauth_cookie_usable(api: Any) -> bool:
+    """webauth 票据不仅要存在，还必须能发送到当前 setup 域。
+
+    cookie jar 里可能残留旧区域（如 .icloud.com）的 X-APPLE-WEBAUTH-TOKEN，
+    jar.get() 不看域会误判为「有票」；但请求 setup.icloud.com.cn 时 requests
+    不会带上它，仍会被 Apple 判 421。这里按 setup 主机校验域匹配。
+    """
+
+    session = getattr(api, "session", None)
+    jar = getattr(session, "cookies", None)
+    if jar is None:
+        return False
+    try:
+        if not jar.get("X-APPLE-WEBAUTH-TOKEN"):
+            return False
+    except Exception:  # noqa: BLE001
+        return False
+    setup = str(getattr(api, "_setup_endpoint", "") or "")
+    host = (urlsplit(setup).hostname or "").lower() if setup else ""
+    if not host:
+        return True
+    try:
+        cookies = list(jar)
+    except Exception:  # noqa: BLE001
+        # 测试替身/非标准 jar：退回仅按值判断
+        return True
+    matched = False
+    for cookie in cookies:
+        if getattr(cookie, "name", "") != "X-APPLE-WEBAUTH-TOKEN":
+            continue
+        matched = True
+        domain = str(getattr(cookie, "domain", "") or "").lower().lstrip(".")
+        if not domain or host == domain or host.endswith("." + domain):
+            return True
+    # jar 里有同名票据但域不匹配（例如旧区域的 .icloud.com）：不可用
+    return not matched
+
+
+def session_diagnostics(api: Any) -> dict:
+    """会话诊断（只布尔/键名，绝不含任何值），用于定位缺票根因。"""
+
+    session = getattr(api, "session", None)
+    data = getattr(session, "data", None)
+    if not isinstance(data, dict):
+        data = {}
+    try:
+        trusted = bool(getattr(api, "is_trusted_session", False))
+    except Exception:  # noqa: BLE001
+        trusted = False
+    return {
+        "cookies": _cookie_presence(api),
+        "trusted": trusted,
+        "data_keys": {
+            key: bool(data.get(key))
+            for key in ("session_token", "trust_token", "session_id", "scnt",
+                        "auth_attributes")
+        },
+    }
+
+
 def verify_web_cookies(api: Any) -> dict:
     """确认关键 cookie 已写入 jar 并落盘（不打印任何值）。"""
 
@@ -652,13 +713,13 @@ def establish_web_session(api: Any) -> tuple[bool, list[str]]:
             log.info("web 会话建立失败 %s：%s", url, error)
         got = _cookie_presence(api)
         log.info("web 访问 %s 后 cookie：%s", path, got)
-        if PyiCloudBackend._webauth_cookie(api):
+        if _webauth_cookie_usable(api):
             log.info("web 会话已建立（%s）状态 %s", url, ",".join(codes))
             _record_web_diag(api, home, codes)
             return True, codes
     _record_web_diag(api, home, codes)
     log.warning("web 会话仍未建立，cookie：%s", _cookie_presence(api))
-    return PyiCloudBackend._webauth_cookie(api), codes
+    return _webauth_cookie_usable(api), codes
 
 
 def _complete_session_init(api: Any) -> bool:
@@ -674,7 +735,7 @@ def _complete_session_init(api: Any) -> bool:
         log.info("补 validate → HTTP %s", getattr(resp, "status_code", "?"))
     except Exception as error:  # noqa: BLE001
         log.info("补 validate 失败：%s", error)
-    if PyiCloudBackend._webauth_cookie(api):
+    if _webauth_cookie_usable(api):
         return True
     # webservices 初始化：pyicloud 的 _update_state 会据此派生各服务端点
     try:
@@ -684,7 +745,7 @@ def _complete_session_init(api: Any) -> bool:
             log.info("已补 webservices 初始化")
     except Exception as error:  # noqa: BLE001
         log.info("补 webservices 失败：%s", error)
-    return PyiCloudBackend._webauth_cookie(api)
+    return _webauth_cookie_usable(api)
 
 
 def recover_webauth_session(api: Any) -> bool:
@@ -706,20 +767,22 @@ def recover_webauth_session(api: Any) -> bool:
     """
 
     log = logging.getLogger("igsync")
-    if PyiCloudBackend._webauth_cookie(api):
+    if _webauth_cookie_usable(api):
         return True
     session = getattr(api, "session", None)
     if session is None:
         return False
+    log.info("恢复票据前诊断：%s", session_diagnostics(api))
     trust = getattr(api, "trust_session", None)
     if callable(trust):
         try:
             trust()
         except Exception as error:  # noqa: BLE001
             log.info("trust_session 恢复票据失败：%s", error)
-        if PyiCloudBackend._webauth_cookie(api):
+        if _webauth_cookie_usable(api):
             log.info("已通过 trust_session 恢复 X-APPLE-WEBAUTH-TOKEN")
             return True
+        log.info("trust_session 后诊断：%s", session_diagnostics(api))
     refresh = getattr(api, "_authenticate_with_token", None)
     if callable(refresh):
         try:
@@ -730,18 +793,21 @@ def recover_webauth_session(api: Any) -> bool:
                 refresh()
         except Exception as error:  # noqa: BLE001
             log.info("_authenticate_with_token 恢复失败：%s", error)
-        if PyiCloudBackend._webauth_cookie(api):
+        if _webauth_cookie_usable(api):
             log.info("已通过 accountLogin 恢复 X-APPLE-WEBAUTH-TOKEN")
             return True
+        log.info("accountLogin 后诊断：%s", session_diagnostics(api))
     try:
         ok, codes = establish_web_session(api)
         if not ok:
             _complete_session_init(api)
     except Exception as error:  # noqa: BLE001
         log.info("访问 www.icloud.com 恢复票据失败：%s", error)
-    got = PyiCloudBackend._webauth_cookie(api)
+    got = _webauth_cookie_usable(api)
     if got:
         log.info("已通过 www 访问恢复 X-APPLE-WEBAUTH-TOKEN")
+    else:
+        log.info("票据恢复未成功，最终诊断：%s", session_diagnostics(api))
     return got
 
 
@@ -754,11 +820,11 @@ def ensure_web_session(api: Any) -> bool:
     """
 
     log = logging.getLogger("igsync")
-    if PyiCloudBackend._webauth_cookie(api):
+    if _webauth_cookie_usable(api):
         return True
     if recover_webauth_session(api):
         return True
-    log.warning("web 会话补全失败，cookie 键：%s", _cookie_presence(api))
+    log.warning("web 会话补全失败：%s", session_diagnostics(api))
     return False
 
 
@@ -847,10 +913,10 @@ class PyiCloudBackend:
         if _partition and _before == _after:
             apply_partition(api, _partition)
         logging.getLogger("igsync").info("分区诊断：%s", _pdiag)
-        if not self._webauth_cookie(api):
+        if not _webauth_cookie_usable(api):
             # 登录从不校验这个 cookie，缺了要到调接口时才炸；先试着补一次
             logging.getLogger("igsync").warning(
-                "缺少 X-APPLE-WEBAUTH-TOKEN cookie，尝试重新建立会话"
+                "缺少可用的 X-APPLE-WEBAUTH-TOKEN cookie，尝试重新建立会话"
             )
             ensure_web_session(api)
         if not provided and (
@@ -863,21 +929,24 @@ class PyiCloudBackend:
         # 前置检查：api.photos 是懒属性，不发请求，"能取到"不代表会话可用。
         # 这里真调一次，把 421 / 凭证缺失挡在预览开始之前，
         # 并统一成「需要重新登录」，让前端点亮已有的黄色提示条。
-        if not self._webauth_cookie(api):
+        if not _webauth_cookie_usable(api):
             # 分区不匹配是 421 的常见根因：auto 选了 .com，国区账号却在 .cn。
             # 先切到另一个区域的 setup 主机，再手动补全一次 web 会话；
             # 只换端点不重发 accountLogin/trust，cookie 不会出现。
             self._alternate_setup_endpoint(api)
             ensure_web_session(api)
-            if not self._webauth_cookie(api):
+            if not _webauth_cookie_usable(api):
                 # 分区/分片不匹配：再试 p{N}-setup 分片主机
                 ok, tried = probe_shard_endpoint(api)
                 logging.getLogger("igsync").info(
                     "分片探测结果：%s", ", ".join(tried) or "无"
                 )
-            if not self._webauth_cookie(api):
+            if not _webauth_cookie_usable(api):
                 # 缺 webauth token ≠ 会话失效：必须保留登录态，
                 # 否则刚登录一点预览就被自己退掉（v0.2.16 的回归）。
+                logging.getLogger("igsync").warning(
+                    "照片库访问被拒：%s", session_diagnostics(api)
+                )
                 raise BackendError(_LIBRARY_RESTRICTED)
         if not provided and getattr(api, "requires_2sa", False):
             # 只对「从 cookie 新建」的会话要求二次验证。登录流程交出来的

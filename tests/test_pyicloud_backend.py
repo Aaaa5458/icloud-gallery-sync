@@ -1416,3 +1416,85 @@ def test_recover_webauth_session_refreshes_without_trust_requirement():
     assert pb.recover_webauth_session(api) is True
     assert api.refresh_calls == [False]
     assert api.session.web_hits == 0
+
+
+def test_webauth_cookie_usable_checks_setup_domain():
+    """残留的旧区域 webauth 票不能算可用（requests 不会发到新域）。"""
+
+    from types import SimpleNamespace
+
+    from igsync import pyicloud_backend as pb
+
+    class _Jar:
+        def __init__(self, cookies):
+            self._cookies = cookies
+
+        def get(self, name):
+            for cookie in self._cookies:
+                if cookie.name == name:
+                    return cookie.value
+            return None
+
+        def __iter__(self):
+            return iter(self._cookies)
+
+    class _Session:
+        def __init__(self, cookies):
+            self.cookies = _Jar(cookies)
+
+    class _Api:
+        def __init__(self, cookies, endpoint):
+            self.session = _Session(cookies)
+            self._setup_endpoint = endpoint
+
+    old_domain = SimpleNamespace(
+        name="X-APPLE-WEBAUTH-TOKEN", value="tok", domain=".icloud.com"
+    )
+    cn_domain = SimpleNamespace(
+        name="X-APPLE-WEBAUTH-TOKEN", value="tok", domain=".icloud.com.cn"
+    )
+    assert pb._webauth_cookie_usable(
+        _Api([old_domain], "https://setup.icloud.com/setup/ws/1")
+    ) is True
+    assert pb._webauth_cookie_usable(
+        _Api([old_domain], "https://setup.icloud.com.cn/setup/ws/1")
+    ) is False
+    assert pb._webauth_cookie_usable(
+        _Api([cn_domain], "https://setup.icloud.com.cn/setup/ws/1")
+    ) is True
+    assert pb._webauth_cookie_usable(
+        _Api([], "https://setup.icloud.com.cn/setup/ws/1")
+    ) is False
+
+
+def test_session_diagnostics_reports_only_safe_presence():
+    from types import SimpleNamespace
+
+    from igsync import pyicloud_backend as pb
+
+    class _Jar:
+        def __init__(self):
+            self.cookies = [
+                SimpleNamespace(name="X-APPLE-WEBAUTH-TOKEN", value="secret")
+            ]
+
+        def get(self, name):
+            return "secret" if name == "X-APPLE-WEBAUTH-TOKEN" else None
+
+        def __iter__(self):
+            return iter(self.cookies)
+
+    class _Session:
+        def __init__(self):
+            self.cookies = _Jar()
+            self.data = {"session_token": "secret-value", "trust_token": ""}
+
+    class _Api:
+        session = _Session()
+        is_trusted_session = False
+
+    diag = pb.session_diagnostics(_Api())
+    assert diag["cookies"]["X-APPLE-WEBAUTH-TOKEN"] is True
+    assert diag["data_keys"]["session_token"] is True
+    assert diag["data_keys"]["trust_token"] is False
+    assert "secret-value" not in repr(diag)

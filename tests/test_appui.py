@@ -256,3 +256,61 @@ def test_status_reports_remote_index_state(tmp_path):
     assert index["initialized"] is True
     assert index["listed_at"] == "2026-12-20T00:00:00+00:00"
 
+
+
+def test_drop_stale_untrusted_session_only_removes_ticketless(tmp_path):
+    """重新登录前只清缺少信任票据的坏会话，完好登录态必须保留。"""
+
+    from http.cookiejar import Cookie, LWPCookieJar
+
+    from igsync.webui import drop_stale_untrusted_session
+
+    cookies = tmp_path / "cookies"
+    cookies.mkdir()
+    bad = cookies / "bad.cookiejar"
+    good = cookies / "good.cookiejar"
+    LWPCookieJar(str(bad)).save()
+    jar_good = LWPCookieJar(str(good))
+    jar_good.set_cookie(
+        Cookie(
+            version=0, name="X-APPLE-WEBAUTH-TOKEN", value="tok",
+            port=None, port_specified=False, domain=".icloud.com.cn",
+            domain_specified=True, domain_initial_dot=True, path="/",
+            path_specified=True, secure=True, expires=None, discard=True,
+            comment=None, comment_url=None, rest={}, rfc2109=False,
+        )
+    )
+    jar_good.save(ignore_discard=True)
+    (cookies / "bad.session").write_text("{}", encoding="utf-8")
+    (cookies / "good.session").write_text("{}", encoding="utf-8")
+
+    removed = drop_stale_untrusted_session(str(cookies))
+    assert removed == 2
+    assert not bad.exists()
+    assert not (cookies / "bad.session").exists()
+    assert good.exists()
+    assert (cookies / "good.session").exists()
+
+
+def test_status_marks_missing_trust_ticket_for_relogin(tmp_path):
+    config, path = _make_config(tmp_path)
+    cookies = tmp_path / "cookies"
+    cookies.mkdir()
+    (cookies / "app@example.com.session").write_text("{}", encoding="utf-8")
+    app = AppWebApp(config, path)
+    assert app.status()["session_exists"] is True
+    assert app.status()["needs_relogin"] is False
+
+    with app.controller._lock:
+        app.controller._last_error = (
+            "会话缺少 iCloud 信任票据（X-APPLE-WEBAUTH-TOKEN），无法读取照片库。"
+        )
+    status = app.status()
+    assert status["needs_relogin"] is True
+    assert "信任票据" in status["session_notice"]
+
+    with app.controller._lock:
+        app.controller._last_error = None
+    status = app.status()
+    assert status["needs_relogin"] is False
+    assert status["session_notice"] is None
