@@ -413,7 +413,16 @@ class Engine:
             self.state.meta_set("remote_initialized", "1")
             self.state.meta_set("remote_listed_at", now)
             stats.remote_listed = count
-            self.log.info("initial iCloud listing complete: %s assets", count)
+            if count == 0:
+                # list_assets 已对「所有照片」做过「最近添加」回退；两者都为空
+                # 才到这里。给出明确提示，避免把临时异常静默当成空库。
+                self.log.warning(
+                    "initial iCloud listing returned 0 assets (library appears empty; "
+                    "if photos exist, check cookie/partition diagnostics and run "
+                    "`igsync reset-remote`)"
+                )
+            else:
+                self.log.info("initial iCloud listing complete: %s assets", count)
             return stats
 
         cursor = self.state.meta_get("remote_cursor") or None

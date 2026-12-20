@@ -4,16 +4,11 @@ plugins {
 }
 
 // The sync engine lives one level above android/, so the desktop CLI and the
-// app share one implementation. Copy it into the build tree as the `igsync`
-// Python package; only .py files, never __pycache__ or egg-info.
-def engineSrc = new File(rootProject.projectDir, "../src/igsync")
-def generatedPython = new File(layout.buildDirectory.get().asFile, "generated/python")
-copy {
-    from(engineSrc) {
-        include "**/*.py"
-    }
-    into new File(generatedPython, "igsync")
-}
+// app share one implementation. Its parent directory is the Python source root
+// containing the `igsync` package. Point Chaquopy straight at it instead of
+// copying into build/: `gradle clean` wipes build/ after the configuration-phase
+// copy runs, which used to produce an APK with no igsync engine at all.
+def engineSrcRoot = new File(rootProject.projectDir, "../src")
 
 // Release signing: android/keystore.properties (git-ignored) points at the
 // release keystore. Without it the release build falls back to debug signing.
@@ -31,8 +26,8 @@ android {
         applicationId "com.aaaa5458.icloudgallery"
         minSdk 26
         targetSdk 34
-        versionCode 32
-        versionName "0.3.8"
+        versionCode 33
+        versionName "0.3.9"
 
         ndk {
             // The vendored community wheels are arm64-only.
@@ -96,7 +91,7 @@ chaquopy {
 
     sourceSets {
         getByName("main") {
-            srcDir generatedPython.absolutePath
+            srcDir engineSrcRoot.absolutePath
         }
     }
 }

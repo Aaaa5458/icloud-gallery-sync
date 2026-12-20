@@ -18,8 +18,11 @@
 
 ## 当前状态
 
-0.3.8：
+0.3.9：
 
+- **照片统计读取修复**：All Photos 计数端点返回 0 时自动回退到「最近添加」索引
+  拉取全库清单，解决「预览跑完照片/视频仍显示 0」；加固照片/视频分列判定；
+  状态卡区分「未读到云端清单」与「云端为空」；干净构建（`gradle clean`）不再丢引擎；
 - **安卓 App（APK）**：图形界面登录、同步范围选择、预览/同步/自动同步、日志，
   前台服务常驻、开机自动恢复、系统媒体扫描；内嵌完整同步引擎；
 - 双向同步引擎、内容哈希去重、下载后字节级复核、断点重试、上传失败退避、状态库、
@@ -136,7 +139,7 @@ igsync init --apple-id you@example.com --region cn
 ```
 
 也可以从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud_gallery_sync-0.3.8-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
+`icloud_gallery_sync-0.3.9-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
 得到的命令都是 `igsync`。
 
 `region` 可选 `auto` / `cn` / `global`。中国大陆账号请显式使用 `cn`。`auto` 只是沿用
@@ -195,7 +198,7 @@ igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
 ### 方式一：直接安装 App（推荐）
 
 从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud-gallery-sync-v0.3.8-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
+`icloud-gallery-sync-v0.3.9-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
 首次启动会引导你授权：
 
 - **所有文件访问**：读写手机相册目录（`/sdcard/DCIM`、`/sdcard/Pictures`）；

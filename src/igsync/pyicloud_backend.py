@@ -714,8 +714,30 @@ class PyiCloudBackend:
                 return key, resource
         return None
 
+    @staticmethod
+    def _media_type_of(photo: Any) -> str:
+        """判定资产是照片还是视频，兼容 UTI / 文件名等 item_type 缺失的情况。
+
+        状态库的「照片 N · 视频 N」统计完全依赖这里的 media_type：若
+        item_type 缺失或返回原始 UTI 而没被识别，视频会被算成照片，
+        导致统计分列失真。
+        """
+
+        item_type = str(getattr(photo, "item_type", "") or "").strip().lower()
+        if item_type in {"movie", "video"}:
+            return "video"
+        if item_type in {"image", "photo"}:
+            return "image"
+        filename = str(getattr(photo, "filename", "") or "").lower()
+        if filename.endswith((".mov", ".mp4", ".m4v", ".avi", ".webm")):
+            return "video"
+        raw_record = str(getattr(photo, "_master_record", "") or "").lower()
+        if "quicktime" in raw_record or "mpeg-4" in raw_record or "m4v" in raw_record:
+            return "video"
+        return "image"
+
     def _convert_photo(self, photo: Any) -> RemoteAsset:
-        media_type = "video" if str(getattr(photo, "item_type", "image")) == "movie" else "image"
+        media_type = self._media_type_of(photo)
         resources = dict(getattr(photo, "resources", {}) or {})
         selected: dict[str, RemoteResource] = {}
 
@@ -775,10 +797,46 @@ class PyiCloudBackend:
             return self.photos.sync_cursor()
 
     def list_assets(self):
+        """列出全库资产。
+
+        pyicloud 迭代「所有照片」前会先查云端 Hyperion 计数端点拿总数，再以
+        ``offset = len(album) - 1`` 分页。该计数端点在部分账号/分区下会返回 0
+        （解析失败被 pyicloud 吞成 0），于是整个全库列表静默为空、没有任何异常，
+        表现就是「预览动画跑完，照片/视频统计仍是 0」。
+
+        因此当「所有照片」为 0 项时，改用不依赖计数端点的「最近添加」索引
+        （startRank 窗口分页）回退遍历一次，避免把云端有照片的账号误判成空库。
+        """
+
+        yielded = 0
         with _api_errors():
             album = self._album_obj()
             for photo in album:
                 yield self._convert_photo(photo)
+                yielded += 1
+        if yielded:
+            return
+        logger.warning(
+            "iCloud「所有照片」列出 0 项，改用「最近添加」索引回退读取全库清单…"
+        )
+        try:
+            fallback = 0
+            for asset in self.list_recent():
+                yield asset
+                fallback += 1
+            logger.info("回退索引读取到 %s 个 iCloud 资产", fallback)
+        except Exception as error:  # noqa: BLE001 - 回退失败不掩盖首轮结果
+            logger.warning("「最近添加」回退读取失败：%s", error)
+
+    def _recent_album(self):
+        """取「最近添加」虚拟相册（不依赖云端计数端点）。"""
+
+        with _api_errors():
+            album = self._album_obj()
+            library = getattr(album, "_library", None)
+            if library is None or not hasattr(library, "recently_added"):
+                raise BackendError("pyicloud does not expose a recently-added PhotoLibrary")
+            return library.recently_added()
 
     def list_recent(self, limit: int | None = None):
         """Yield the newest assets first using the Recently Added index.
@@ -790,11 +848,7 @@ class PyiCloudBackend:
         """
 
         with _api_errors():
-            album = self._album_obj()
-            library = getattr(album, "_library", None)
-            if library is None or not hasattr(library, "recently_added"):
-                raise BackendError("pyicloud does not expose a recently-added PhotoLibrary")
-            recent_album = library.recently_added()
+            recent_album = self._recent_album()
             count = 0
             for photo in recent_album:
                 yield self._convert_photo(photo)

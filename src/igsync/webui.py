@@ -317,14 +317,16 @@ class LoginWebApp:
 
     def _finish(self, api: Any) -> dict[str, Any]:
         warnings: list[str] = []
+        cursor_warning = None
         try:
             api.photos.sync_cursor()
         except Exception as error:  # noqa: BLE001
-            warnings.append(
+            cursor_warning = (
                 "已登录，但读取 iCloud 照片库失败："
                 f"{error}。可能原因：Web 会话未完整建立、账号分区不匹配"
                 "或网页访问受限；请查看日志中的 cookie 诊断后重试。"
             )
+            warnings.append(cursor_warning)
         try:
             session = getattr(api, "session", None)
             # pyicloud 的会话没有 save()，真正落盘的是 _save_session_data；
@@ -371,6 +373,16 @@ class LoginWebApp:
                         pass
                 else:
                     logger.info("关键 web 会话 cookie 齐全")
+            # 补全 web 会话/票据后重试照片库读取：否则登录时那次 421 的
+            # 警告会留下来误导用户，明明会话已修好却还提示「读取失败」。
+            if cursor_warning is not None:
+                try:
+                    api.photos.sync_cursor()
+                except Exception:  # noqa: BLE001
+                    pass
+                else:
+                    warnings = [w for w in warnings if w != cursor_warning]
+                    logger.info("补全 web 会话后，iCloud 照片库读取已恢复")
         except Exception:  # noqa: BLE001
             pass
 

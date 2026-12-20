@@ -2,6 +2,34 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.3.9 — 2026-12-20
+
+**核心**：修复「点预览后 iCloud 照片/视频统计仍为 0」，以及干净构建丢失同步引擎。
+
+### 预览统计为 0 的根因与修复
+
+- **All Photos 静默空库回退**：pyicloud 迭代「所有照片」前先查云端 Hyperion
+  计数端点拿总数，再以 `offset = len(album) - 1` 分页。该计数端点在部分账号/
+  分区下返回 0（解析失败被吞成 0，不抛异常），导致清单为空、统计停在 0。
+  现在 `list_assets()` 在「所有照片」为 0 项时自动回退到不依赖计数端点的
+  「最近添加」索引（`startRank` 窗口分页）遍历全库；
+- **照片/视频分列判定加固**：`_media_type_of()` 兼容 `movie`/`video`、
+  文件名扩展名与 UTI，避免 item_type 缺失时视频全被算成照片；
+- **空库提示与诊断**：首次列出 0 项打醒目 warning 并提示 `igsync reset-remote`；
+  `/api/status` 新增 `remote_index`，状态卡区分「未读到云端清单」与「云端确实为空」；
+- **登录后会话修复重试**：`_finish()` 补全 web 会话后重试 `sync_cursor()`，
+  成功后清除误导性的「读取 iCloud 照片库失败」警告。
+
+### 构建修复
+
+- `android/app/build.gradle`：去掉配置阶段把 `src/igsync` 复制进 `build/` 的做法
+  （`gradle clean` 会清空该目录导致 APK 丢引擎），改为让 Chaquopy 直接指向 `../src`。
+
+### 校验
+
+- 132 个离线测试通过，`ruff` 全过，JS 语法与版本一致性检查通过；
+- `gradle clean assembleRelease` 干净构建核验通过，引擎 22 个 `.pyc` 完整入包。
+
 ## 0.3.8 — 2026-12-20
 
 **核心**：预览/同步走 `create_service()` 新建服务，而分区切换与请求日志

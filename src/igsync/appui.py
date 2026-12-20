@@ -498,16 +498,27 @@ class AppWebApp(LoginWebApp):
         except OSError:
             data["space"] = None
         last_sync = None
+        remote_index = {
+            "initialized": False,
+            "listed_at": None,
+            "checked_at": None,
+        }
         try:
             if Path(config.state_db_path).exists():
                 state = State(config.state_db_path)
                 try:
                     last_sync = state.meta_get("last_sync_at")
+                    remote_index = {
+                        "initialized": state.meta_get("remote_initialized") == "1",
+                        "listed_at": state.meta_get("remote_listed_at"),
+                        "checked_at": state.meta_get("remote_checked_at"),
+                    }
                 finally:
                     state.close()
         except Exception:  # noqa: BLE001
             pass
         data["last_sync_at"] = last_sync
+        data["remote_index"] = remote_index
         data["selfcheck"] = self.self_check()
         return data
 
@@ -1713,9 +1724,13 @@ function renderStatus(d) {
   $("set-logout").disabled = !logged;
 
   $("s-remote").textContent = (c.remote_present === undefined) ? "—" : c.remote_present;
+  const idx = d.remote_index || {};
+  const indexPending = c.remote_present === 0 && logged && !d.busy
+    && !d.last_error && idx.initialized === false;
   $("s-breakdown").textContent = c.remote_present === undefined
     ? "照片 — · 视频 —"
-    : "照片 " + (c.remote_photos ?? "—") + " · 视频 " + (c.remote_videos ?? "—");
+    : "照片 " + (c.remote_photos ?? "—") + " · 视频 " + (c.remote_videos ?? "—")
+      + (indexPending ? "（未读到云端清单，请点预览重试）" : "");
   $("s-local").textContent = (c.local_present === undefined) ? "—" : c.local_present;
   $("s-links").textContent = (c.links === undefined) ? "—" : c.links;
   $("s-space").textContent = d.space ? fmtSpace(d.space) : "—";

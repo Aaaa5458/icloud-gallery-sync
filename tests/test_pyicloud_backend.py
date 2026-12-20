@@ -1159,3 +1159,47 @@ def test_partition_applies_to_all_setup_requests():
     for path in ("/accountLogin", "/validate", "/photos"):
         assert "p7-setup" in api._setup_endpoint, path
     assert api._setup_endpoint == "https://p7-setup.icloud.com/setup/ws/1"
+
+
+def test_list_assets_falls_back_to_recent_when_all_album_empty():
+    """All Photos 因云端计数失效静默列出 0 项时，回退到 Recently Added 索引。"""
+
+    recent_photo = _Photo(asset_id="CPLAsset-recent")
+    recent_photo.filename = "IMG_0002.MOV"
+    recent_photo.item_type = "movie"
+
+    class _Library:
+        def recently_added(self):
+            return [recent_photo]
+
+    class _EmptyAlbum:
+        _library = _Library()
+
+        def __iter__(self):
+            return iter([])
+
+    class _FallbackPhotos(_Photos):
+        @property
+        def all(self):
+            return _EmptyAlbum()
+
+    assets = list(_backend(_FallbackPhotos([])).list_assets())
+    assert [asset.asset_id for asset in assets] == ["CPLAsset-recent"]
+    assert assets[0].media_type == "video"
+
+
+def test_media_type_detection_handles_missing_item_type():
+    """item_type 缺失/为原始 UTI 时，照片/视频统计不应全部归为照片。"""
+
+    backend = _backend(_Photos([]))
+    assert backend._media_type_of(_Photo()) == "image"
+
+    movie = _Photo()
+    movie.item_type = "movie"
+    assert backend._media_type_of(movie) == "video"
+
+    unknown = _Photo()
+    unknown.item_type = ""
+    unknown.filename = "IMG_1234.MOV"
+    assert backend._media_type_of(unknown) == "video"
+

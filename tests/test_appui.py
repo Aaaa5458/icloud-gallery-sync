@@ -231,3 +231,28 @@ def test_session_error_gate_distinguishes_real_expiry():
         "",
     ):
         assert not _looks_like_session_error(message), message
+
+
+def test_status_reports_remote_index_state(tmp_path):
+    """状态接口须区分「还没读到云端清单」与「云端确实为空」。"""
+
+    from igsync.state import State
+
+    config, path = _make_config(tmp_path)
+    app = AppWebApp(config, path)
+    assert app.status()["remote_index"] == {
+        "initialized": False,
+        "listed_at": None,
+        "checked_at": None,
+    }
+
+    state = State(config.state_db_path)
+    try:
+        state.meta_set("remote_initialized", "1")
+        state.meta_set("remote_listed_at", "2026-12-20T00:00:00+00:00")
+    finally:
+        state.close()
+    index = app.status()["remote_index"]
+    assert index["initialized"] is True
+    assert index["listed_at"] == "2026-12-20T00:00:00+00:00"
+
