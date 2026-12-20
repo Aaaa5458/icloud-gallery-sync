@@ -1105,3 +1105,57 @@ def test_account_login_uses_partition_host():
     api2 = _Api()
     pb.enforce_region_endpoint(api2, "cn")
     assert "icloud.com.cn" in api2._setup_endpoint, api2._setup_endpoint
+
+
+def test_session_state_round_trip():
+    """硬性1：partition/region/endpoint 落盘后能恢复，不退回裸主机。"""
+
+    from igsync.pyicloud_backend import (
+        load_session_state,
+        restore_session_state,
+        save_session_state,
+    )
+
+    class _Cfg:
+        cookie_dir = str(tmp_path_factory())
+
+    class _Api:
+        _setup_endpoint = "https://p24-setup.icloud.com/setup/ws/1"
+        _igsync_partition = "24"
+        _igsync_original_endpoint = "https://setup.icloud.com/setup/ws/1"
+
+    cfg = _Cfg()
+    api = _Api()
+    save_session_state(cfg, api)
+    state = load_session_state(cfg)
+    assert state["partition"] == "24"
+    assert "p24-setup" in state["setup_endpoint"]
+
+    class _New:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+
+    fresh = _New()
+    restore_session_state(fresh, state)
+    assert "p24-setup" in fresh._setup_endpoint, "恢复后不得退回裸主机"
+    assert fresh._igsync_partition == "24"
+
+
+def tmp_path_factory():
+    import tempfile
+
+    return tempfile.mkdtemp()
+
+
+def test_partition_applies_to_all_setup_requests():
+    """硬性2：accountLogin/validate/photos 都必须用分区主机。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+
+    api = _Api()
+    pb.apply_partition(api, "7")
+    for path in ("/accountLogin", "/validate", "/photos"):
+        assert "p7-setup" in api._setup_endpoint, path
+    assert api._setup_endpoint == "https://p7-setup.icloud.com/setup/ws/1"

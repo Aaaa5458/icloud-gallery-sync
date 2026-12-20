@@ -444,3 +444,38 @@ def pytest_logging(mod):
         yield
 
     return _cm()
+
+
+def test_421_logs_full_url_and_partition(tmp_path, monkeypatch, caplog):
+    """硬性4：421 时日志必须含完整 URL 与 partition。"""
+
+    import logging as _logging
+
+    from igsync.webui import _instrument_session
+
+    class _Resp:
+        status_code = 421
+        headers = {"x-apple-user-partition": "24"}
+        text = '{"error":"Missing X-APPLE-WEBAUTH-TOKEN cookie"}'
+
+    class _Session:
+        headers = {}
+
+        def request(self, url, *a, **kw):
+            return _Resp()
+
+        def request_raw(self, url, *a, **kw):
+            return _Resp()
+
+    class _Api:
+        def __init__(self):
+            self.session = _Session()
+
+    api = _Api()
+    with caplog.at_level(_logging.INFO, logger="igsync.webui"):
+        _instrument_session(api)
+        api.session.request("POST", "https://p24-setup.icloud.com/setup/ws/1/accountLogin")
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "accountLogin" in text, text
+    assert "partition=24" in text, text
+    assert "421" in text, text

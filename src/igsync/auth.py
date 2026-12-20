@@ -132,6 +132,37 @@ def create_service(config: Config, password: str | None = None):
     except connection_errors as error:
         raise BackendError(str(error)) from error
     apply_request_timeout(service)
+    # 【硬性要求】accountLogin 就在下面的 authenticate() 里发出。
+    # 必须在它之前把分区/区域端点定好，并给 session 套上请求日志，
+    # 否则登录请求打到裸 setup.icloud.com 直接 421（真机日志实证）。
+    try:
+        from .pyicloud_backend import (
+            apply_partition,
+            detect_partition,
+            enforce_region_endpoint,
+        )
+        from .webui import _instrument_session, apply_browser_ua
+
+        _instrument_session(service)
+        apply_browser_ua(service)
+        region = str(getattr(config, "region", "auto") or "auto")
+        enforce_region_endpoint(service, region)
+        # 优先复用落盘的分区/端点，避免退回裸 setup.icloud.com
+        try:
+            from .pyicloud_backend import load_session_state, restore_session_state
+
+            _saved = load_session_state(config)
+            if _saved:
+                restore_session_state(service, _saved)
+        except Exception as error:  # noqa: BLE001
+            logger.info("恢复会话状态失败：%s", error)
+        _partition, _pdiag = detect_partition(service)
+        if _partition:
+            apply_partition(service, _partition)
+        logger.info("登录前分区处理：%s → %s", _pdiag,
+                    getattr(service, "_setup_endpoint", "?"))
+    except Exception as error:  # noqa: BLE001
+        logger.warning("登录前分区处理失败（不阻断）：%s", error)
     if password is None:
         # 刚登录完立刻跑预览时，会话文件可能还没写稳；先重试一次再判定过期，
         # 否则一次瞬时失败就会让用户刚登录就被退回重新登录。

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections import OrderedDict
@@ -175,6 +176,69 @@ def detect_partition(api: Any) -> tuple[str | None, str]:
             break
     log.info("分区探测：validate=%s, %s=%s", code, _PARTITION_HEADER, partition)
     return partition, f"validate={code},{_PARTITION_HEADER}={partition}"
+
+
+SESSION_STATE_NAME = "session_state.json"
+
+
+def save_session_state(config: Any, api: Any) -> None:
+    """把 partition / region / endpoint 与 cookie 一起落盘。
+
+    覆盖安装、重启、预览恢复时必须复用，不能重置成默认 setup.icloud.com
+    —— 否则分区信息一丢，accountLogin 又打回裸主机再次 421。
+    """
+
+    try:
+        from .security import atomic_write_text
+
+        state = {
+            "setup_endpoint": str(getattr(api, "_setup_endpoint", "") or ""),
+            "partition": str(getattr(api, "_igsync_partition", "") or ""),
+            "region": str(getattr(config, "region", "auto") or "auto"),
+            "original_endpoint": str(
+                getattr(api, "_igsync_original_endpoint", "") or ""
+            ),
+        }
+        path = Path(config.cookie_dir) / SESSION_STATE_NAME
+        atomic_write_text(path, json.dumps(state, ensure_ascii=False, indent=2))
+        logging.getLogger("igsync").info("会话状态已落盘：%s", state)
+    except Exception as error:  # noqa: BLE001
+        logging.getLogger("igsync").info("会话状态落盘失败：%s", error)
+
+
+def load_session_state(config: Any) -> dict:
+    """读回落盘的会话状态；缺失则返回空 dict。"""
+
+    try:
+        path = Path(config.cookie_dir) / SESSION_STATE_NAME
+        if not path.is_file():
+            return {}
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def restore_session_state(api: Any, state: dict) -> str:
+    """把落盘的 endpoint/partition 重新应用到 api，返回最终 endpoint。"""
+
+    if not state:
+        return str(getattr(api, "_setup_endpoint", "") or "")
+    endpoint = str(state.get("setup_endpoint") or "")
+    partition = str(state.get("partition") or "")
+    try:
+        if endpoint:
+            api._setup_endpoint = endpoint
+        if partition:
+            api._igsync_partition = partition
+        if state.get("original_endpoint"):
+            api._igsync_original_endpoint = state["original_endpoint"]
+    except Exception:  # noqa: BLE001
+        pass
+    logging.getLogger("igsync").info(
+        "已恢复会话状态：endpoint=%s partition=%s",
+        endpoint or "-", partition or "-",
+    )
+    return endpoint
 
 
 def enforce_region_endpoint(api: Any, region: str) -> str:

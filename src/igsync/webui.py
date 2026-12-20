@@ -374,6 +374,14 @@ class LoginWebApp:
         except Exception:  # noqa: BLE001
             pass
 
+        # 分区/区域端点必须与 cookie 一起落盘，否则恢复时会退回裸主机再次 421
+        try:
+            from .pyicloud_backend import save_session_state
+
+            save_session_state(self.config, api)
+        except Exception as error:  # noqa: BLE001
+            logger.info("保存会话状态失败：%s", error)
+
         # Cookie 里的 webauth 票是最高机密：pyicloud 用 LWPCookieJar.save 落盘，
         # 权限跟随 umask，可能 world-readable。登录落盘后强制收到 0600/0700。
         try:
