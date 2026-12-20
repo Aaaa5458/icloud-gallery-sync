@@ -2,6 +2,43 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.3.7 — 2026-12-20
+
+**关键澄清**：v0.3.6 的代码**确实进了 APK**（`%s job started`、
+`_diag_summary`、`BROWSER_UA` 均在 pyc 中），但真机一条都没显示 ——
+问题不是「加文案」，而是**日志没到达 UI**。
+
+### 根因：日志在 setLevel 之前发出，被 WARNING 吞掉
+
+`_run` 的 `logger.info("job started")` 排在 `setLevel(INFO)` **前面**，
+按 root 的 WARNING 阈值被丢弃；而同一 commit 的
+`job plan ended with error` 排在 setLevel 之后所以可见。
+这个「一半有一半没有」正是日志级别的特征。
+
+**修复**：先放行级别再打日志（`igsync` 与 `igsync.appui` 一起设）。
+
+### 让执行可被证明（清单1）
+
+- **`igsync_app.start()` 启动必打 `VERSION=… ENGINE_PATH=…`**，
+  真机一眼确认跑的是这次构建，而非旧 pyc / 旧桥接；
+- **请求日志补响应体**（脱敏）：`accountLogin` 与任何非 200 都打印
+  `└ 响应体：…`，之前只有 URL/状态码，看不到 421 的原因；
+- **`connect()` 明确会话来源**：「复用登录会话，跳过 accountLogin」
+  或「未复用登录会话，正在新建 service（可能重新 accountLogin）」。
+
+### 核心阻塞：预览不应重新 accountLogin（清单3）
+
+正常已登录时**只做会话校验与照片接口**，绝不重新 accountLogin。
+新增断言测试：**已登录会话下点预览不得调用 `create_service`，
+也不得再次 accountLogin**；accountLogin 必须打到分区/区域主机
+（`p{N}-setup.icloud.com` 或 `.cn`），不能是裸 `setup.icloud.com`。
+
+### 校验
+
+- **132 个离线测试通过**（+2），`ruff` 全过；
+- APK 探针确认 `VERSION`、`accountLogin 响应体`、`_diag_summary`、
+  `request_raw`、`BROWSER_UA` 全部进包。
+
 ## 0.3.6 — 2026-12-20
 
 点预览无反应、状态停「空闲」、日志停在 accountLogin。**两处缺口**。
