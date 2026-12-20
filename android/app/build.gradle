@@ -95,3 +95,37 @@ chaquopy {
         }
     }
 }
+
+// Guard: release builds must use the official signing key. A debug-signed APK
+// has a different certificate and Android refuses to install it over an
+// existing official build ("package conflicts with existing package").
+tasks.register("verifyReleaseSigningKey") {
+    doLast {
+        if (!keystorePropsFile.exists()) {
+            throw new GradleException(
+                "android/keystore.properties is missing; refusing to build a " +
+                "debug-signed release APK that cannot overwrite the installed app.")
+        }
+        def expected = "BA:49:CC:6D:F3:7E:00:7E:59:B6:B5:04:61:BA:38:04:BB:1B:85:BE:12:36:15:0F:72:57:F5:64:C5:35:3E:87"
+        def keytool = new File(System.getProperty("java.home"), "bin/keytool")
+        def out = new ByteArrayOutputStream()
+        def result = exec {
+            commandLine keytool.absolutePath, "-list", "-v",
+                "-keystore", rootProject.file(keystoreProps["storeFile"]).absolutePath,
+                "-storepass", keystoreProps["storePassword"],
+                "-alias", keystoreProps["keyAlias"]
+            standardOutput = out
+            ignoreExitValue = true
+        }
+        if (result.exitValue != 0 || !out.toString().toUpperCase().contains(expected)) {
+            throw new GradleException(
+                "Release signing certificate mismatch; expected official fingerprint " +
+                "${expected}. Refusing to emit an APK that cannot be installed over " +
+                "the existing app.")
+        }
+        logger.lifecycle("Release signing key OK: ${expected.substring(0, 23)}...")
+    }
+}
+afterEvaluate {
+    tasks.named("assembleRelease") { dependsOn "verifyReleaseSigningKey" }
+}
