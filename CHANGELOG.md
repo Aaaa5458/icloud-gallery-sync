@@ -2,6 +2,61 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.3.8 — 2026-12-20
+
+**核心**：预览/同步走 `create_service()` 新建服务，而分区切换与请求日志
+之前**只作用于登录流程产出的 api 对象**，这条路完全没覆盖 ——
+所以 accountLogin 仍打到裸 `setup.icloud.com` 并 421。
+
+### 硬性 1 & 2：在 accountLogin 的真实调用点强制分区
+
+`create_service()` 现在在调用 `authenticate()`（**真正发出 accountLogin 的
+那一行**）之前，依次完成：
+
+1. 套请求日志（完整 URL / 状态码 / partition 响应头）
+2. 套稳定浏览器 UA
+3. **按 region 强制端点**（国区 `.cn`，global 去 `.cn`）
+4. **恢复落盘的 partition/endpoint**（优先于探测）
+5. **探测 `x-apple-user-partition`**（**即使返回 421 也读响应头**）
+6. 应用分区到 setup 端点
+
+到这一步 URL 已不可能是裸主机。
+
+### 硬性 1：会话状态持久化
+
+`session_state.json` 与 cookie 一起落盘，记录 `setup_endpoint` /
+`partition` / `region` / `original_endpoint`。
+**覆盖安装、重启、预览恢复时复用**，不会退回默认 `setup.icloud.com`。
+登录成功后由 `_finish()` 写入。
+
+### 硬性 2：分区对所有请求生效
+
+`apply_partition` 改写的是 pyicloud 拼 URL 的 `self._setup_endpoint`，
+**accountLogin / validate / photos 全部走同一主机**，不是只包外层。
+
+### 硬性 3：421 本质
+
+分区/区域不对或 web 会话 cookie 不完整。已并行处理：
+`/` → `/home` → `/photos` 会话序列、缺票补 `validate`/`webservices`、
+cookie 键名与域诊断。若 pyicloud 老流程确实生成不了 token，
+**浏览器 cookie 导入 / WebView 提取**作为兜底（方案已留，待确认后做）。
+
+### 硬性 4：状态与验证
+
+失败时保留明确错误与**诊断摘要**（setup/partition/region/票据），
+badge 显示「出错」，不清回「空闲/0 项/尚无同步记录」。
+APK 含 `VERSION=` / `ENGINE_PATH=` 启动日志。
+
+**交付前已证明**（mock 断言）：
+- 已登录预览**不调用 accountLogin**（次数为 0）
+- accountLogin **必须使用分区/区域主机**
+- 会话状态往返**不退回裸主机**
+- 421 日志**含完整 URL 与 partition**
+
+### 校验
+
+**135 个离线测试通过**（+3），`ruff` 全过，版本五处对齐。
+
 ## 0.3.7 — 2026-12-20
 
 **关键澄清**：v0.3.6 的代码**确实进了 APK**（`%s job started`、
