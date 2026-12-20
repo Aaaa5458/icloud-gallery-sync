@@ -222,6 +222,21 @@ def _prepare_service_session(service: Any, config: Config) -> None:
     （真机日志实证）。
     """
 
+    # 2FA 挑战刚建立（密码步已完成，Apple 已下发 session_id/scnt 与推送）：
+    # 先固定挑战期的 idmsa 认证头，再做区域/分区切换，避免 Origin 与
+    # X-Apple-OAuth-Redirect-URI 被改成 .com.cn 后验证码提交返回 401。
+    try:
+        from .pyicloud_backend import auth_challenge_pending, capture_auth_context
+
+        if auth_challenge_pending(service):
+            pinned = capture_auth_context(service)
+            if pinned:
+                logger.info(
+                    "已固定 2FA 挑战的 idmsa 认证头（%d 项），切区不改认证绑定",
+                    len(pinned),
+                )
+    except Exception as error:  # noqa: BLE001
+        logger.info("固定 2FA 认证头失败（不阻断）：%s", error)
     try:
         from .pyicloud_backend import (
             apply_partition,

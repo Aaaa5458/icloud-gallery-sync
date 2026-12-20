@@ -225,6 +225,17 @@ def _wrap_request(session: Any, name: str, original: Any) -> None:
     def logged(*args, **kwargs):
         url = args[1] if len(args) > 1 else kwargs.get("url", "?")
         method = args[0] if args else kwargs.get("method", "?")
+        # 2FA 挑战期间切区会改 session/_home_endpoint；但 idmsa 请求必须继续带
+        # 挑战建立时的 Origin / OAuth-Redirect-URI / scnt，否则 bridge/step 与
+        # securitycode 直接 401（验证码对了也提交不上去）。
+        try:
+            from .pyicloud_backend import apply_pinned_auth_headers
+
+            pinned = apply_pinned_auth_headers(session, url, kwargs.get("headers"))
+            if pinned is not None:
+                kwargs["headers"] = pinned
+        except Exception:  # noqa: BLE001
+            pass
         try:
             resp = original(*args, **kwargs)
         except Exception as error:  # noqa: BLE001
@@ -300,6 +311,12 @@ class LoginWebApp:
         if api is not None:
             try:
                 api._password_raw = None  # best-effort: drop password from memory
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                from .pyicloud_backend import clear_auth_context
+
+                clear_auth_context(api)
             except Exception:  # noqa: BLE001
                 pass
         self.api = None
@@ -485,6 +502,12 @@ class LoginWebApp:
         except Exception as error:  # noqa: BLE001
             logger.info("Cookie 权限收紧失败：%s", error)
 
+        try:
+            from .pyicloud_backend import clear_auth_context
+
+            clear_auth_context(api)
+        except Exception:  # noqa: BLE001
+            pass
         self.config.apple_id = self.pending_email or self.config.apple_id
         self.config.region = self.pending_region or self.config.region
         # 登录阶段若 Apple 已明确国区（domainToUse / country=CN），把 region
@@ -666,7 +689,13 @@ class LoginWebApp:
         try:
             ok = api.validate_2fa_code(code)
         except Exception as error:  # noqa: BLE001
-            logger.warning("2FA 提交异常：%s", _extract_err_code(str(error)))
+            detail = redact(str(error))
+            code_text = _extract_err_code(detail)
+            logger.warning(
+                "2FA 提交异常：%s%s",
+                detail or type(error).__name__,
+                f"（错误码 {code_text}）" if code_text else "",
+            )
             return False
         if ok:
             return True

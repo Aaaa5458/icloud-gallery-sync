@@ -18,8 +18,11 @@
 
 ## 当前状态
 
-0.3.14：
+0.3.15：
 
+- **验证码提交 401 修复（0.3.15）**：登录 2FA 挑战建立后切到 `.cn` 时，固定 idmsa 认证头
+  （`Origin`、`X-Apple-OAuth-Redirect-URI`、`scnt`、`X-Apple-ID-Session-Id` 等），
+  不再因国区切域导致 `bridge/step` 与 `securitycode` 返回 401、验证码提交失败；
 - **自定义最近天数 + 设置自动保存**：「只下载最近 N 天」的 N 可在界面自由设置
   （1–3650 天，默认 30 天，选项文字实时显示实际天数）；切换其他同步范围也会记住该天数。
   修改任意设置后自动保存，并在共享存储写入 `Download/相镜设置备份.json`，
@@ -148,7 +151,7 @@ igsync init --apple-id you@example.com --region cn
 ```
 
 也可以从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud_gallery_sync-0.3.14-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
+`icloud_gallery_sync-0.3.15-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
 得到的命令都是 `igsync`。
 
 `region` 可选 `auto` / `cn` / `global`。中国大陆账号请显式使用 `cn`。`auto` 只是沿用
@@ -207,7 +210,7 @@ igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
 ### 方式一：直接安装 App（推荐）
 
 从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud-gallery-sync-v0.3.14-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
+`icloud-gallery-sync-v0.3.15-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
 首次启动会引导你授权：
 
 - **所有文件访问**：读写手机相册目录（`/sdcard/DCIM`、`/sdcard/Pictures`）；

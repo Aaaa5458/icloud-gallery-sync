@@ -164,6 +164,111 @@ def _region_from_421_body(body: str) -> str | None:
     return None
 
 
+#: 与 Apple ID（idmsa）认证挑战绑定的请求头。切区域端点时不能改这些值：
+#: 登录挑战建立后，Apple 会校验 Origin / X-Apple-OAuth-Redirect-URI / scnt 等
+#: 是否与会话一致；中途改成 .com.cn 会让 bridge/step、securitycode 等验证接口
+#: 直接回 401（空响应体），验证码永远提交不上去。
+_AUTH_PIN_HEADERS = (
+    "Origin",
+    "X-Apple-OAuth-Redirect-URI",
+    "User-Agent",
+    "scnt",
+    "X-Apple-ID-Session-Id",
+    "X-Apple-Auth-Attributes",
+)
+_IDMSA_HOST = "idmsa.apple.com"
+
+
+def auth_challenge_pending(api: Any) -> bool:
+    """当前是否处于 Apple ID 的 2FA/2SA 挑战等待阶段。"""
+
+    if getattr(api, "_requires_mfa", False):
+        return True
+    if getattr(api, "_trusted_device_bridge_state", None) is not None:
+        return True
+    auth_data = getattr(api, "_auth_data", None)
+    return isinstance(auth_data, dict) and bool(auth_data)
+
+
+def capture_auth_context(api: Any) -> dict[str, str]:
+    """固定本次登录挑战的 idmsa 认证头快照（返回值只由调用方记键数）。"""
+
+    session = getattr(api, "session", None)
+    if session is None:
+        return {}
+    existing = getattr(session, "_igsync_auth_pin", None)
+    if isinstance(existing, dict) and existing:
+        return existing
+    pin: dict[str, str] = {}
+    headers = getattr(session, "headers", None)
+    home = str(getattr(api, "_home_endpoint", "") or "")
+    origin = ""
+    ua = ""
+    try:
+        if headers is not None:
+            origin = str(headers.get("Origin") or "")
+            ua = str(headers.get("User-Agent") or "")
+    except Exception:  # noqa: BLE001
+        origin, ua = "", ""
+    if origin or home:
+        pin["Origin"] = origin or home
+    if home:
+        pin["X-Apple-OAuth-Redirect-URI"] = home
+    if ua:
+        pin["User-Agent"] = ua
+    data = getattr(session, "data", None)
+    if isinstance(data, dict):
+        for key, header in (
+            ("scnt", "scnt"),
+            ("session_id", "X-Apple-ID-Session-Id"),
+            ("auth_attributes", "X-Apple-Auth-Attributes"),
+        ):
+            value = data.get(key)
+            if value:
+                pin[header] = str(value)
+    try:
+        session._igsync_auth_pin = pin
+    except Exception:  # noqa: BLE001
+        pass
+    return pin
+
+
+def clear_auth_context(api: Any) -> None:
+    """登录挑战结束后清掉固定的认证头，后续新挑战重新采样。"""
+
+    session = getattr(api, "session", None)
+    if session is None:
+        return
+    try:
+        session._igsync_auth_pin = None
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def apply_pinned_auth_headers(
+    session: Any, url: Any, headers: Any
+) -> dict[str, Any] | None:
+    """对 idmsa.apple.com 请求套用固定的认证头；不是 idmsa 或未固定时返回 None。"""
+
+    if _IDMSA_HOST not in str(url):
+        return None
+    pin = getattr(session, "_igsync_auth_pin", None)
+    if not isinstance(pin, dict) or not pin:
+        return None
+    if isinstance(headers, dict):
+        merged = dict(headers)
+    else:
+        try:
+            merged = dict(headers or {})
+        except Exception:  # noqa: BLE001
+            merged = {}
+    for key in _AUTH_PIN_HEADERS:
+        value = pin.get(key)
+        if value:
+            merged[key] = value
+    return merged
+
+
 def detect_partition(api: Any) -> tuple[str | None, str]:
     """向 setup 端点发 validate，读 x-apple-user-partition 响应头。
 

@@ -479,3 +479,64 @@ def test_421_logs_full_url_and_partition(tmp_path, monkeypatch, caplog):
     assert "accountLogin" in text, text
     assert "partition=24" in text, text
     assert "421" in text, text
+
+
+def test_wrap_request_applies_pinned_headers_only_to_idmsa():
+    """包装器把固定认证头只注入 idmsa.apple.com 请求。"""
+
+    from types import SimpleNamespace
+
+    seen: list[dict] = []
+
+    class _Session:
+        def __init__(self):
+            self.headers = {"Origin": "https://www.icloud.com.cn"}
+            self._igsync_auth_pin = {
+                "Origin": "https://www.icloud.com",
+                "X-Apple-OAuth-Redirect-URI": "https://www.icloud.com",
+                "scnt": "pin-scnt",
+            }
+            self._igsync_logged = False
+
+        def request(self, *args, **kwargs):
+            seen.append(dict(kwargs.get("headers") or {}))
+            return SimpleNamespace(status_code=200, headers={}, text="")
+
+    session = _Session()
+    webui._wrap_request(session, "request", _Session.request)
+    session.request(
+        "POST",
+        "https://idmsa.apple.com/appleauth/auth/bridge/step/2",
+        headers={"Origin": "https://www.icloud.com.cn", "Accept": "application/json"},
+    )
+    session.request(
+        "POST",
+        "https://p208-setup.icloud.com.cn/setup/ws/1/validate",
+        headers={"Origin": "https://www.icloud.com.cn"},
+    )
+    assert seen[0]["Origin"] == "https://www.icloud.com"
+    assert seen[0]["X-Apple-OAuth-Redirect-URI"] == "https://www.icloud.com"
+    assert seen[0]["scnt"] == "pin-scnt"
+    assert seen[0]["Accept"] == "application/json"
+    assert seen[1]["Origin"] == "https://www.icloud.com.cn"
+
+
+def test_2fa_submit_exception_logs_reason(tmp_path, monkeypatch, caplog):
+    """验证码提交抛异常时日志必须带原因（如 bridge step 2 状态 401）。"""
+
+    import logging as _logging
+
+    class _Api(_FakeApi):
+        def validate_2fa_code(self, code):
+            raise RuntimeError("Trusted-device bridge step 2 failed with status 401.")
+
+    api = _Api()
+    app = _app_for(tmp_path, monkeypatch, api)
+    app.login("new@example.com", "password", "global")
+    with caplog.at_level(_logging.WARNING, logger="igsync"):
+        try:
+            app.verify_2fa("123456")
+        except webui.WebError:
+            pass
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("bridge step 2" in m and "401" in m for m in messages), messages

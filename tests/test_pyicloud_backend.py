@@ -1498,3 +1498,128 @@ def test_session_diagnostics_reports_only_safe_presence():
     assert diag["data_keys"]["session_token"] is True
     assert diag["data_keys"]["trust_token"] is False
     assert "secret-value" not in repr(diag)
+
+
+def test_capture_auth_context_pins_idmsa_headers_across_region_switch():
+    """2FA 挑战期间切到 .cn 不得改掉 idmsa 认证头（否则 bridge/step 401）。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Session:
+        def __init__(self):
+            self.headers = {
+                "Origin": "https://www.icloud.com",
+                "Referer": "https://www.icloud.com/",
+                "User-Agent": "OriginalUA",
+            }
+            self.data = {
+                "scnt": "scnt-1",
+                "session_id": "sid-1",
+                "auth_attributes": "attrs-1",
+            }
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+        _home_endpoint = "https://www.icloud.com"
+        _requires_mfa = True
+        _auth_data = {"mode": "sms"}
+        _trusted_device_bridge_state = None
+
+        def __init__(self):
+            self.session = _Session()
+
+    api = _Api()
+    assert pb.auth_challenge_pending(api) is True
+    pin = pb.capture_auth_context(api)
+    assert pin["Origin"] == "https://www.icloud.com"
+    assert pin["X-Apple-OAuth-Redirect-URI"] == "https://www.icloud.com"
+    assert pin["scnt"] == "scnt-1"
+    assert pin["X-Apple-ID-Session-Id"] == "sid-1"
+    assert pin["X-Apple-Auth-Attributes"] == "attrs-1"
+    assert pin["User-Agent"] == "OriginalUA"
+
+    # 切区照常更新 setup/home/Origin/Referer（accountLogin 需要 .cn）
+    assert pb.apply_domain_hint(api, '{"domainToUse":"iCloud.com.cn"}') == "cn"
+    assert api._home_endpoint == "https://www.icloud.com.cn"
+    assert api.session.headers["Origin"] == "https://www.icloud.com.cn"
+
+    headers = {
+        "Accept": "application/json",
+        "Origin": "https://www.icloud.com.cn",
+        "X-Apple-OAuth-Redirect-URI": "https://www.icloud.com.cn",
+        "scnt": "scnt-changed",
+    }
+    pinned = pb.apply_pinned_auth_headers(
+        api.session,
+        "https://idmsa.apple.com/appleauth/auth/bridge/step/2",
+        headers,
+    )
+    assert pinned is not None
+    assert pinned["Origin"] == "https://www.icloud.com"
+    assert pinned["X-Apple-OAuth-Redirect-URI"] == "https://www.icloud.com"
+    assert pinned["scnt"] == "scnt-1"
+    assert pinned["X-Apple-ID-Session-Id"] == "sid-1"
+    assert pinned["User-Agent"] == "OriginalUA"
+    assert pinned["Accept"] == "application/json"
+
+    # 非 idmsa 请求不受影响
+    assert (
+        pb.apply_pinned_auth_headers(
+            api.session,
+            "https://p208-setup.icloud.com.cn/setup/ws/1/validate",
+            headers,
+        )
+        is None
+    )
+
+    pb.clear_auth_context(api)
+    assert (
+        pb.apply_pinned_auth_headers(
+            api.session,
+            "https://idmsa.apple.com/appleauth/auth/bridge/step/2",
+            headers,
+        )
+        is None
+    )
+
+
+def test_prepare_service_session_captures_pin_before_switching_region():
+    """登录准备阶段先固定认证头，再按 region=cn 改端点。"""
+
+    from igsync import auth as auth_mod
+    from igsync import pyicloud_backend as pb
+
+    class _Session:
+        def __init__(self):
+            self.headers = {
+                "Origin": "https://www.icloud.com",
+                "Referer": "https://www.icloud.com/",
+                "User-Agent": "OriginalUA",
+            }
+            self.data = {"scnt": "s", "session_id": "sid", "auth_attributes": "aa"}
+
+        def post(self, *a, **kw):
+            raise RuntimeError("no network in test")
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+        _home_endpoint = "https://www.icloud.com"
+        _requires_mfa = True
+        _auth_data = {"mode": "sms"}
+        _trusted_device_bridge_state = None
+
+        def __init__(self):
+            self.session = _Session()
+
+    class _Cfg:
+        region = "cn"
+        cookie_dir = tmp_path_factory()
+
+    api = _Api()
+    auth_mod._prepare_service_session(api, _Cfg())
+    assert api.session.headers["Origin"] == "https://www.icloud.com.cn"
+    pin = getattr(api.session, "_igsync_auth_pin", None)
+    assert isinstance(pin, dict) and pin
+    assert pin["Origin"] == "https://www.icloud.com"
+    assert pin["X-Apple-OAuth-Redirect-URI"] == "https://www.icloud.com"
+    assert pb.auth_challenge_pending(api) is True

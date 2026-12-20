@@ -2,6 +2,36 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.3.15 — 2026-12-20
+
+**核心**：修复 0.3.14 真机「验证码已提交，但会话未被 Apple 信任」——2FA 挑战建立后切国区
+端点，把 idmsa 认证请求头一起改成了 `.com.cn`，Apple 校验不一致，`bridge/step/2` 与
+`verify/trusteddevice/securitycode` 直接返回 401（空响应体），验证码再对也提交不上去。
+
+### 真机日志定位
+
+- 14:03:10 `bridge/step/0 = 200`（此时 `Origin` 与 `X-Apple-OAuth-Redirect-URI` 仍是
+  `https://www.icloud.com`）；
+- 14:03:26 `validate = 421 country=CN` 触发切域，同时改了 `_home_endpoint`、session 的
+  `Origin`/`Referer`，并把 `X-Apple-OAuth-Redirect-URI` 变成 `https://www.icloud.com.cn`；
+- 14:03:35 提交验证码：`bridge/step/2 = 401`（空响应体），随后回退的
+  `verify/trusteddevice/securitycode` 也 401，最终只显示「会话未被信任」。
+
+### 修改
+
+- **固定挑战期认证头**：新增 `auth_challenge_pending()`、`capture_auth_context()`、
+  `apply_pinned_auth_headers()`、`clear_auth_context()`；登录准备阶段在切区前快照
+  `Origin`、`X-Apple-OAuth-Redirect-URI`、`User-Agent` 及 `scnt`、
+  `X-Apple-ID-Session-Id`、`X-Apple-Auth-Attributes`（只记项数，不记值）；
+- **只固定 idmsa 请求**：请求包装器对 `idmsa.apple.com`（bridge/step、securitycode、
+  2sv/trust 等）套用快照头；setup/validate/accountLogin 仍按当前区域走 `.cn`，
+  切区修复不受影响；
+- **生命周期清理**：登录成功、取消或重置登录时清除快照，下次挑战重新采样；
+- **诊断增强**：`2FA 提交异常` 日志现在打印脱敏后的异常文本与错误码（如 401），
+  不再只留一个空冒号；
+- **校验**：新增 4 个回归测试（快照固定、切区不污染 idmsa、非 idmsa 不注入、异常日志），
+  共 164 项离线测试通过，`ruff` 与版本一致性检查通过。
+
 ## 0.3.14 — 2026-12-20
 
 **核心**：「只下载最近 N 天」的 N 改为用户可自定义并持久化（1–3650 天，默认 30 天）；
