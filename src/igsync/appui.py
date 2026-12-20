@@ -439,6 +439,7 @@ class AppWebApp(LoginWebApp):
             "upload_dirs": list(config.upload_dirs),
             "download_media_types": list(config.download_media_types),
             "download_since_days": config.download_since_days,
+            "recent_days": config.recent_days,
             "min_free_bytes": config.min_free_bytes,
             "auto_sync": config.auto_sync,
             "auto_wifi_only": config.auto_wifi_only,
@@ -627,6 +628,15 @@ class AppWebApp(LoginWebApp):
             if any(item not in {"image", "video"} for item in items):
                 raise WebError("媒体类型只能是 image / video。")
             config.download_media_types = items
+        if "recent_days" in data:
+            raw = data["recent_days"]
+            try:
+                value = float(raw)
+            except (TypeError, ValueError) as exc:
+                raise WebError("最近天数无效。") from exc
+            if not 1 <= value <= 3650:
+                raise WebError("最近天数需在 1 到 3650 天之间。")
+            config.recent_days = value
         if "download_since_days" in data:
             raw = data["download_since_days"]
             if raw in (None, "", 0, "0"):
@@ -636,8 +646,8 @@ class AppWebApp(LoginWebApp):
                     value = float(raw)
                 except (TypeError, ValueError) as exc:
                     raise WebError("天数无效。") from exc
-                if value <= 0:
-                    raise WebError("天数必须大于 0。")
+                if not 1 <= value <= 3650:
+                    raise WebError("最近天数需在 1 到 3650 天之间。")
                 config.download_since_days = value
         if "min_free_bytes" in data:
             try:
@@ -1327,9 +1337,9 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
     <div class="radio-item">
       <div class="radio-top">
         <input type="radio" name="scope" id="scope-days" value="days">
-        <label for="scope-days">只下载最近 N 天</label>
+        <label for="scope-days" id="scope-days-label">只下载最近 30 天</label>
       </div>
-      <p class="radio-desc">适合首次快速同步</p>
+      <p class="radio-desc">天数可在下方自定义（1–3650 天，默认 30 天），适合首次快速同步</p>
     </div>
     <div class="radio-item">
       <div class="radio-top">
@@ -1342,10 +1352,10 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 
     <div class="row" style="margin-top:4px">
       <div>
-        <label>最近天数
-          <input id="cfg-days" type="number" min="1" step="1" inputmode="numeric"
-                 placeholder="30"></label>
-        <div class="field-note" id="days-note">仅「最近 N 天」模式生效</div>
+        <label>最近天数（可自定义）
+          <input id="cfg-days" type="number" min="1" max="3650" step="1"
+                 inputmode="numeric" placeholder="30"></label>
+        <div class="field-note" id="days-note">1–3650 天，默认 30 天</div>
       </div>
       <div>
         <label>保留空间 (MiB)
@@ -1411,6 +1421,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
       <button type="button" class="chipbtn" data-dir="/sdcard/Download">下载</button>
     </div>
 
+    <div class="field-note" id="autosave-note">修改任意设置会自动保存，更新应用后保持不变（并备份到 Download/相镜设置备份.json）</div>
     <div class="actions">
       <button type="button" class="primary grow" id="btn-save">保存设置</button>
       <button type="button" id="btn-auto">开始自动同步</button>
@@ -1611,6 +1622,9 @@ let logCursor = 0;
 let statusData = null;
 
 const MIN_FREE_MB = 2048;
+const MIN_DAYS = 1;
+const MAX_DAYS = 3650;
+const DEFAULT_DAYS = 30;
 
 function maskEmail(v) {
   if (!v) return "未绑定账号";
@@ -1619,13 +1633,54 @@ function maskEmail(v) {
   return v[0] + "***" + v.slice(at);
 }
 
+function currentScope() {
+  const el = document.querySelector('input[name="scope"]:checked');
+  return el ? el.value : "all";
+}
+
+function daysInputValue() {
+  const raw = $("cfg-days").value.trim();
+  if (raw === "") return DEFAULT_DAYS;
+  const v = Number(raw);
+  return Number.isFinite(v) && v > 0 ? v : DEFAULT_DAYS;
+}
+
+function updateDaysLabel() {
+  const label = $("scope-days-label");
+  if (label) label.textContent = "只下载最近 " + daysInputValue() + " 天";
+}
+
+function validateDays() {
+  const el = $("cfg-days"), note = $("days-note");
+  const raw = el.value.trim();
+  const v = Number(raw);
+  let err = "";
+  if (raw === "") err = "请填写天数（1–3650，默认 30）";
+  else if (!Number.isInteger(v) || v < MIN_DAYS || v > MAX_DAYS) {
+    err = "天数需为 1–3650 的整数";
+  }
+  el.classList.toggle("bad", !!err);
+  note.classList.toggle("bad", !!err);
+  note.textContent = err || ("当前为 " + v + " 天，可随时修改");
+  return !err;
+}
+
 // 单选范围 → 输入框联动
 function applyScopeLinkage() {
-  const el = document.querySelector('input[name="scope"]:checked');
-  const scope = el ? el.value : "all";
+  const scope = currentScope();
+  if (scope === "days" && !$("cfg-days").value.trim()) {
+    $("cfg-days").value = String(DEFAULT_DAYS);
+  }
   $("cfg-days").disabled = scope !== "days";
-  $("days-note").textContent = scope === "days"
-    ? "按此天数筛选云端" : "仅「最近 N 天」模式生效";
+  updateDaysLabel();
+  if (scope === "days") {
+    validateDays();
+  } else {
+    $("cfg-days").classList.remove("bad");
+    const note = $("days-note");
+    note.classList.remove("bad");
+    note.textContent = "仅「最近 N 天」模式生效（已记住 " + daysInputValue() + " 天）";
+  }
   $("cfg-mirror").disabled = scope === "upload_only";
   $("mirror-note").textContent = scope === "upload_only"
     ? "只上传模式不下载，此目录暂不使用" : "下载的云端文件存放位置";
@@ -1855,7 +1910,8 @@ function renderStatus(d) {
     $("cfg-mirror").value = cfg.mirror_dir || "";
     $("cfg-uploads").value = (cfg.upload_dirs || []).join("\n");
     $("cfg-free").value = cfg.min_free_bytes ? Math.round(cfg.min_free_bytes / 1048576) : "";
-    $("cfg-days").value = cfg.download_since_days || "";
+    const rememberedDays = cfg.recent_days || cfg.download_since_days || DEFAULT_DAYS;
+    $("cfg-days").value = rememberedDays;
     $("cfg-auto").checked = !!cfg.auto_sync;
     $("cfg-wifi-only").checked = !!cfg.auto_wifi_only;
     $("cfg-charging-only").checked = !!cfg.auto_charging_only;
@@ -1943,7 +1999,7 @@ function renderResult(d) {
   if (d.space && est !== null && r.space_ok === false) {
     warn.hidden = false;
     warn.textContent = "预计需 " + fmtBytes(est) + "，当前剩余 " + fmtBytes(d.space.free) +
-      "，可能空间不足，建议改用只下载最近 N 天";
+      "，可能空间不足，建议改用「只下载最近 " + daysInputValue() + " 天」";
   } else if (!d.space && d.last_error) {
     warn.hidden = true;
   } else if (d.last_result && d.last_result.space_ok === false && d.space) {
@@ -2032,33 +2088,85 @@ async function refreshLogs() {
   } catch (e) { /* ignore log fetch errors */ }
 }
 
-$("btn-save").addEventListener("click", async () => {
-  const scope = document.querySelector('input[name="scope"]:checked');
-  const types = scope && scope.value === "upload_only" ? []
-    : (scope && scope.value === "images" ? ["image"] : ["image", "video"]);
-  const since = scope && scope.value === "days" ? Number($("cfg-days").value || 0) : 0;
-  if (scope && scope.value === "days" && (!since || since <= 0)) {
-    msg("请填写最近天数。", "error"); $("cfg-days").focus(); return;
-  }
-  if (!validateFree()) { msg("保留空间不合法，请看红色提示。", "error"); $("cfg-free").focus(); return; }
-  if (!validateDirs()) { msg("上传目录有无效路径，请看红色提示。", "error"); $("cfg-uploads").focus(); return; }
+function collectConfigPayload() {
+  const scope = currentScope();
+  const rawDays = $("cfg-days").value.trim();
+  const recentDays = rawDays === "" ? DEFAULT_DAYS : Number(rawDays);
+  const types = scope === "upload_only" ? []
+    : (scope === "images" ? ["image"] : ["image", "video"]);
+  const since = scope === "days" ? recentDays : null;
   const freeMb = Number($("cfg-free").value || 0);
-  msg("正在保存…");
+  return {
+    mirror_dir: $("cfg-mirror").value.trim(),
+    upload_dirs: $("cfg-uploads").value,
+    download_media_types: types,
+    recent_days: recentDays,
+    download_since_days: since,
+    min_free_bytes: freeMb > 0 ? Math.round(freeMb * 1048576) : 0,
+    auto_sync: $("cfg-auto").checked,
+    auto_wifi_only: $("cfg-wifi-only").checked,
+    auto_charging_only: $("cfg-charging-only").checked,
+    auto_interval_hours: Number($("cfg-interval").value || 24),
+  };
+}
+
+async function saveConfig(auto) {
+  const scope = currentScope();
+  if (scope === "days" && !validateDays()) {
+    if (!auto) { msg("请填写 1–3650 的最近天数。", "error"); $("cfg-days").focus(); }
+    return false;
+  }
+  if (!validateFree()) {
+    if (!auto) { msg("保留空间不合法，请看红色提示。", "error"); $("cfg-free").focus(); }
+    return false;
+  }
+  if (!validateDirs()) {
+    if (!auto) { msg("上传目录有无效路径，请看红色提示。", "error"); $("cfg-uploads").focus(); }
+    return false;
+  }
+  if (!auto) msg("正在保存…");
   try {
-    const d = await call("/api/config", {
-      mirror_dir: $("cfg-mirror").value.trim(),
-      upload_dirs: $("cfg-uploads").value,
-      download_media_types: types,
-      download_since_days: since || null,
-      min_free_bytes: freeMb > 0 ? Math.round(freeMb * 1048576) : 0,
-      auto_sync: $("cfg-auto").checked,
-      auto_wifi_only: $("cfg-wifi-only").checked,
-      auto_charging_only: $("cfg-charging-only").checked,
-      auto_interval_hours: Number($("cfg-interval").value || 24),
-    });
+    const d = await call("/api/config", collectConfigPayload());
     renderStatus(d);
-    msg("设置已保存。", "ok");
-  } catch (e) { msg(e.message, "error"); }
+    const note = $("autosave-note");
+    if (note) {
+      note.textContent = "设置已自动保存 " + new Date().toLocaleTimeString() +
+        "，更新应用后仍保留";
+    }
+    if (!auto) msg("设置已保存。", "ok");
+    return true;
+  } catch (e) {
+    if (!auto) msg(e.message, "error");
+    return false;
+  }
+}
+
+let autoSaveTimer = null;
+let autoSaveBusy = false;
+let autoSavePending = false;
+
+async function flushAutoSave() {
+  if (autoSaveBusy) { autoSavePending = true; return; }
+  autoSaveBusy = true;
+  try {
+    await saveConfig(true);
+  } finally {
+    autoSaveBusy = false;
+    if (autoSavePending) {
+      autoSavePending = false;
+      scheduleAutoSave();
+    }
+  }
+}
+
+function scheduleAutoSave() {
+  clearTimeout(autoSaveTimer);
+  autoSaveTimer = setTimeout(flushAutoSave, 600);
+}
+
+$("btn-save").addEventListener("click", async () => {
+  clearTimeout(autoSaveTimer);
+  await saveConfig(false);
 });
 
 $("btn-plan").addEventListener("click", async () => {
@@ -2296,16 +2404,28 @@ $("acct-switch").addEventListener("click", () => {
   $("email").focus();
 });
 
-// 单选范围联动
+// 单选范围联动 + 自动保存
 document.querySelectorAll('input[name="scope"]').forEach(el => {
-  el.addEventListener("change", () => { applyScopeLinkage(); validateFree(); });
+  el.addEventListener("change", () => {
+    applyScopeLinkage();
+    validateFree();
+    scheduleAutoSave();
+  });
 });
-$("cfg-days").addEventListener("input", () => {});
-$("cfg-free").addEventListener("input", () => { validateFree(); });
-$("cfg-uploads").addEventListener("input", () => { validateDirs(); });
+$("cfg-days").addEventListener("input", () => {
+  updateDaysLabel();
+  if (currentScope() === "days") validateDays();
+  scheduleAutoSave();
+});
+$("cfg-free").addEventListener("input", () => { validateFree(); scheduleAutoSave(); });
+$("cfg-uploads").addEventListener("input", () => { validateDirs(); scheduleAutoSave(); });
 $("cfg-mirror").addEventListener("input", () => {
   checkMirror(true);
   applyScopeLinkage();
+  scheduleAutoSave();
+});
+["cfg-auto", "cfg-wifi-only", "cfg-charging-only", "cfg-interval"].forEach(id => {
+  $(id).addEventListener("change", () => scheduleAutoSave());
 });
 
 // 常用目录快捷芯片
@@ -2319,6 +2439,7 @@ document.querySelectorAll(".chipbtn").forEach(btn => {
     box.value = list.join("\n");
     btn.classList.toggle("on", list.includes(dir));
     validateDirs();
+    scheduleAutoSave();
   });
 });
 
@@ -2367,6 +2488,7 @@ window.onDirPicked = function (res) {
   $("cfg-mirror").value = res.path;
   checkMirror(true);
   applyScopeLinkage();
+  scheduleAutoSave();
   msg("已选择目录：" + res.path, "ok");
 };
 

@@ -314,3 +314,62 @@ def test_status_marks_missing_trust_ticket_for_relogin(tmp_path):
     status = app.status()
     assert status["needs_relogin"] is False
     assert status["session_notice"] is None
+
+
+def test_update_config_persists_recent_days_across_scope_switch(tmp_path):
+    _, path = _make_config(tmp_path)
+    app = AppWebApp(load_config(path), path)
+
+    # 切到按天模式：7 天
+    status = app.update_config(
+        {
+            "download_media_types": ["image", "video"],
+            "download_since_days": 7,
+            "recent_days": 7,
+        }
+    )
+    assert status["config"]["download_since_days"] == 7.0
+    assert status["config"]["recent_days"] == 7.0
+
+    # 切回全部照片和视频：过滤解除，但界面记住的 7 天不丢
+    status = app.update_config(
+        {
+            "download_media_types": ["image", "video"],
+            "download_since_days": None,
+            "recent_days": 7,
+        }
+    )
+    assert status["config"]["download_since_days"] is None
+    assert status["config"]["recent_days"] == 7.0
+    assert load_config(path).recent_days == 7.0
+
+    # 再切回按天：用户不用重填，仍是 7
+    status = app.update_config(
+        {"download_since_days": 7, "recent_days": 7}
+    )
+    assert status["config"]["download_since_days"] == 7.0
+
+
+def test_update_config_rejects_invalid_recent_days(tmp_path):
+    _, path = _make_config(tmp_path)
+    app = AppWebApp(load_config(path), path)
+    for bad in (0, -3, 3651, "abc"):
+        with pytest.raises(WebError):
+            app.update_config({"recent_days": bad})
+    for bad in (-3, 3651, "abc"):
+        with pytest.raises(WebError):
+            app.update_config({"download_since_days": bad})
+    # 0/null 在 download_since_days 里仍是「取消时间筛选」的既有语义
+    assert app.update_config({"download_since_days": 0})["config"]["download_since_days"] is None
+
+
+def test_settings_page_has_custom_days_and_autosave():
+    from igsync.appui import APP_PAGE
+
+    page = APP_PAGE
+    assert "最近天数（可自定义）" in page
+    assert "只下载最近 30 天" in page
+    assert "只下载最近 \" + daysInputValue() + \" 天" in page
+    assert "修改任意设置会自动保存" in page
+    assert "recent_days: recentDays" in page
+    assert "scheduleAutoSave" in page

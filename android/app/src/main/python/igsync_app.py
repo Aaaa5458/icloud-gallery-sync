@@ -19,14 +19,10 @@ logger = logging.getLogger("igsync.android")
 
 
 def _ensure_config() -> str:
-    from igsync.config import Config, default_config_path, save_config
+    from igsync.config import ensure_config_file
 
-    path = default_config_path()
-    if not os.path.exists(path):
-        config = Config.defaults()
-        config.validate()
-        save_config(config, path)
-        logger.info("created default config at %s", path)
+    path = ensure_config_file()
+    logger.info("config ready at %s", path)
     return path
 
 

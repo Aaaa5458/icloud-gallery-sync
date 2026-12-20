@@ -103,3 +103,90 @@ def test_harden_tree_tightens_files_and_dirs(tmp_path):
 
     # 缺路径是 no-op
     assert harden_tree(tmp_path / "nope") == 0
+
+
+def test_recent_days_round_trip_even_when_filter_disabled(tmp_path):
+    """「最近 N 天」偏好要持久化；即使同步范围不是按天，也要保留 N。"""
+
+    path = tmp_path / "cfg.json"
+    config = Config(
+        apple_id="a@example.com",
+        mirror_dir=str(tmp_path / "mirror"),
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        download_since_days=None,
+        recent_days=7,
+    )
+    save_config(config, str(path))
+    loaded = load_config(str(path))
+    assert loaded.recent_days == 7.0
+    assert loaded.download_since_days is None
+
+
+def test_legacy_download_since_days_migrates_to_recent_days(tmp_path):
+    """旧配置没有 recent_days 时，从 download_since_days 迁移，升级不丢设置。"""
+
+    path = tmp_path / "cfg.json"
+    path.write_text(
+        json.dumps(
+            {
+                "apple_id": "a@example.com",
+                "mirror_dir": str(tmp_path / "mirror"),
+                "cookie_dir": str(tmp_path / "cookies"),
+                "state_dir": str(tmp_path / "state"),
+                "download_since_days": 14,
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_config(str(path))
+    assert loaded.recent_days == 14.0
+    assert loaded.download_since_days == 14.0
+
+
+def test_recent_days_rejects_out_of_range(tmp_path):
+    for value in (0, -1, 3651, "abc"):
+        config = Config(recent_days=value)  # type: ignore[arg-type]
+        with pytest.raises(ConfigError):
+            config.validate()
+
+
+def test_settings_backup_and_restore_after_upgrade(tmp_path, monkeypatch):
+    """设置自动备份；配置缺失（如重装）时从备份恢复，所有设置不变。"""
+
+    from igsync.config import ensure_config_file
+
+    backup = tmp_path / "backup" / "settings.json"
+    monkeypatch.setenv("IGSYNC_CONFIG_BACKUP", str(backup))
+    path = tmp_path / "cfg.json"
+    config = Config(
+        apple_id="a@example.com",
+        region="cn",
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[str(tmp_path / "up1")],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        download_media_types=["image"],
+        download_since_days=None,
+        recent_days=7,
+        min_free_bytes=1024 * 1024 * 1024,
+        auto_sync=True,
+        auto_wifi_only=True,
+        auto_interval_hours=12,
+    )
+    save_config(config, str(path))
+    assert backup.is_file()
+
+    # 模拟更新/重装后应用配置缺失
+    path.unlink()
+    restored_path = ensure_config_file(str(path), str(backup))
+    assert restored_path == str(path)
+    restored = load_config(str(path))
+    assert restored.apple_id == "a@example.com"
+    assert restored.region == "cn"
+    assert restored.recent_days == 7.0
+    assert restored.download_media_types == ["image"]
+    assert restored.min_free_bytes == 1024 * 1024 * 1024
+    assert restored.auto_sync is True
+    assert restored.auto_wifi_only is True
+    assert restored.auto_interval_hours == 12

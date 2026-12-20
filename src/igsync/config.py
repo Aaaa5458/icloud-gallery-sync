@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import tempfile
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
 from .errors import SyncError
+from .security import atomic_write_text
 
 
 class ConfigError(SyncError):
@@ -90,6 +90,9 @@ class Config:
     folder_structure: str = "year_month"  # none | year_month
     download_media_types: list[str] = field(default_factory=lambda: ["image", "video"])
     download_since_days: float | None = None
+    # 界面「只下载最近 N 天」的天数偏好：即使切到其他同步范围也保留，
+    # 下次切回或升级后仍可沿用用户自定义的 N（默认 30 天）。
+    recent_days: float = 30.0
     min_free_bytes: int = 512 * 1024 * 1024
     android_media_scan: bool = True
     media_scan_command: list[str] | None = None
@@ -122,6 +125,12 @@ class Config:
         if self.download_since_days is not None:
             if not isinstance(self.download_since_days, (int, float)) or self.download_since_days <= 0:
                 raise ConfigError("download_since_days must be a positive number or null")
+        if (
+            not isinstance(self.recent_days, (int, float))
+            or isinstance(self.recent_days, bool)
+            or not 1 <= self.recent_days <= 3650
+        ):
+            raise ConfigError("recent_days must be a number between 1 and 3650")
         if not isinstance(self.min_free_bytes, int) or self.min_free_bytes < 0:
             raise ConfigError("min_free_bytes must be a non-negative integer")
         for name in ("poll_local_seconds", "poll_remote_seconds"):
@@ -160,6 +169,8 @@ class Config:
         )
         if isinstance(result.download_since_days, int):
             result.download_since_days = float(result.download_since_days)
+        if isinstance(result.recent_days, int):
+            result.recent_days = float(result.recent_days)
         if isinstance(result.media_scan_command, str):
             result.media_scan_command = shlex.split(result.media_scan_command)
         if result.media_scan_command is not None:
@@ -223,6 +234,15 @@ def load_config(path: str | None = None) -> Config:
     for name in ("mirror_dir", "cookie_dir", "state_dir"):
         if name in data and not data[name]:
             values[name] = getattr(defaults, name)
+    # 旧配置只有 download_since_days：把它迁成最近天数偏好，避免升级后
+    # 界面回到默认 30 天、用户以为设置被重置。
+    if "recent_days" not in data and data.get("download_since_days") is not None:
+        try:
+            legacy_days = float(data["download_since_days"])
+        except (TypeError, ValueError):
+            legacy_days = 0
+        if 1 <= legacy_days <= 3650:
+            values["recent_days"] = legacy_days
     try:
         config = Config(**values)
     except TypeError as exc:
@@ -230,18 +250,73 @@ def load_config(path: str | None = None) -> Config:
     return config.normalized()
 
 
+def default_config_backup_path() -> str:
+    """设置备份位置：共享 Download 目录，卸载重装后仍可用于恢复设置。"""
+
+    override = os.environ.get("IGSYNC_CONFIG_BACKUP")
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    if is_android_like():
+        return "/sdcard/Download/相镜设置备份.json"
+    return os.path.join(os.path.dirname(default_config_path()), "config.backup.json")
+
+
+def _config_backup_enabled() -> bool:
+    return bool(os.environ.get("IGSYNC_CONFIG_BACKUP")) or is_android_like()
+
+
+def backup_config(config: Config, path: str | None = None) -> Path | None:
+    """把设置写到共享存储的备份文件（失败不抛异常，不阻断保存）。"""
+
+    if path is None and not _config_backup_enabled():
+        return None
+    target = Path(path or default_config_backup_path())
+    payload = json.dumps(config.normalized().to_json_dict(), ensure_ascii=False, indent=2) + "\n"
+    try:
+        atomic_write_text(target, payload)
+    except Exception:  # noqa: BLE001 - 备份是尽力而为，不能影响主配置保存
+        return None
+    return target
+
+
+def restore_config_backup(
+    config_path: str | None = None, backup_path: str | None = None
+) -> bool:
+    """主配置缺失时从备份恢复；备份损坏则返回 False，由调用方写默认配置。"""
+
+    backup = Path(backup_path or default_config_backup_path())
+    if not backup.is_file():
+        return False
+    try:
+        config = load_config(str(backup))
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        save_config(config, config_path or default_config_path())
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
+def ensure_config_file(
+    config_path: str | None = None, backup_path: str | None = None
+) -> str:
+    """返回可用配置路径：缺失时先尝试恢复备份，再退回默认配置。"""
+
+    path = Path(config_path or default_config_path())
+    if not path.exists():
+        if not restore_config_backup(str(path), backup_path):
+            config = Config.defaults()
+            config.validate()
+            save_config(config, str(path))
+    return str(path)
+
+
 def save_config(config: Config, path: str | None = None) -> Path:
     config_path = Path(path or default_config_path())
     config = config.normalized()
     config_path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(config.to_json_dict(), ensure_ascii=False, indent=2) + "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=".config-", dir=str(config_path.parent), text=True)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-        os.chmod(tmp_name, 0o600)
-        os.replace(tmp_name, config_path)
-    finally:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
+    atomic_write_text(config_path, payload)
+    backup_config(config)
     return config_path
