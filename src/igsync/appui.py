@@ -219,9 +219,13 @@ class SyncController:
         except Exception as exc:  # noqa: BLE001
             from .security import redact
 
-            logger.info("job %s ended with error: %s", kind, redact(str(exc)))
+            message = redact(str(exc))
+            logger.info("job %s ended with error: %s", kind, message)
+            # 421 时把关键诊断摘要一并写进「上次结果」，不用再翻日志
+            if "421" in message or "访问受限" in message:
+                message += "\n【诊断】" + self._diag_summary()
             with self._lock:
-                self._last_error = str(exc)
+                self._last_error = message
             # 只有确属会话/凭证问题才清号；否则一次瞬时错误会把刚建好的
             # 会话删掉，用户刚登录就被退回重新登录。
             if (
@@ -289,6 +293,17 @@ class AppWebApp(LoginWebApp):
                 self._on_auto_cancel()
         except Exception as error:  # noqa: BLE001
             logger.info("auto schedule sync failed: %s", error)
+
+    @staticmethod
+    def _cookie_jar_report_safe(api) -> dict:
+        """CookieJar 的域列表与键名（不打印值）。"""
+
+        try:
+            from .pyicloud_backend import cookie_jar_report
+
+            return cookie_jar_report(api) if api is not None else {}
+        except Exception:  # noqa: BLE001
+            return {}
 
     @staticmethod
     def _cookie_presence_safe(api) -> dict:
@@ -417,6 +432,8 @@ class AppWebApp(LoginWebApp):
         # 分区：x-apple-user-partition 实际值 + 当前 setup 端点，定位 421 路由
         data["partition"] = str(getattr(api, "_igsync_partition", "") or "")
         data["web_tickets"] = self._cookie_presence_safe(api)
+        data["region"] = str(getattr(config, "region", "") or "")
+        data["cookie_jar"] = self._cookie_jar_report_safe(api)
         if data.get("session_exists"):
             self.session_notice = None
         try:

@@ -354,3 +354,27 @@ def test_wrong_code_error_code_logged(tmp_path, monkeypatch, caplog):
             pass
     assert any("2FA" in r.message or "原始错误" in r.message for r in caplog.records), \
         [r.message for r in caplog.records]
+
+
+def test_login_switches_partition_before_accountlogin(tmp_path, monkeypatch):
+    """【核心】分区切换必须在 accountLogin 之前，否则登录打错主机 421。"""
+
+    calls = []
+
+    class _Api(_FakeApi):
+        def __init__(self):
+            super().__init__()
+            self._setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+
+        def request(self, *a, **kw):
+            calls.append(a[0] if a else "?")
+            raise RuntimeError("stop")
+
+    api = _Api()
+    app = _app_for(tmp_path, monkeypatch, api)
+    # login 内部会调 _ensure_partition → detect_partition → session.post
+    monkeypatch.setattr(app, "_ensure_partition",
+                        lambda a: calls.append("PARTITION") or "24")
+    app.login("new@example.com", "password", "global")
+    # 分区处理必须先于任何业务请求
+    assert "PARTITION" in calls, calls

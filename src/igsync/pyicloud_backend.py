@@ -177,6 +177,55 @@ def detect_partition(api: Any) -> tuple[str | None, str]:
     return partition, f"validate={code},{_PARTITION_HEADER}={partition}"
 
 
+def enforce_region_endpoint(api: Any, region: str) -> str:
+    """按 region 强制 .cn / .com 端点。
+
+    用户显式选「中国大陆」时必须用 setup.icloud.com.cn，否则账号在国区却
+    打到 .com 主机，必然 421。非国区（auto/global）保持自动分区。
+    """
+
+    current = str(getattr(api, "_setup_endpoint", "") or "")
+    if not current:
+        return current
+    target = current
+    if region == "cn":
+        if "icloud.com.cn" not in current:
+            target = current.replace("setup.icloud.com", "setup.icloud.com.cn")
+    elif region == "global":
+        if "icloud.com.cn" in current:
+            target = target.replace("setup.icloud.com.cn", "setup.icloud.com")
+    if target != current:
+        try:
+            api._setup_endpoint = target
+            api._igsync_region_enforced = True
+        except Exception:  # noqa: BLE001
+            pass
+        logging.getLogger("igsync").info(
+            "按 region=%s 强制端点：%s → %s", region, current, target
+        )
+    return target
+
+
+def cookie_jar_report(api: Any) -> dict:
+    """CookieJar 的域列表与键名（不打印值），确认票能否发到目标主机。"""
+
+    jar = getattr(getattr(api, "session", None), "cookies", None)
+    if jar is None:
+        return {"names": [], "domains": []}
+    names: set = set()
+    domains: set = set()
+    try:
+        for cookie in jar:
+            names.add(str(getattr(cookie, "name", "")))
+            domain = str(getattr(cookie, "domain", "") or "")
+            if domain:
+                domains.add(domain)
+    except Exception:  # noqa: BLE001
+        pass
+    return {"names": sorted(n for n in names if n),
+            "domains": sorted(domains)}
+
+
 def apply_partition(api: Any, partition: str | None) -> str:
     """把 setup 端点修正到 p{N}-setup 主机。返回修正后的端点。"""
 

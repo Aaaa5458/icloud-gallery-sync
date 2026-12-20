@@ -973,3 +973,68 @@ def test_verify_web_cookies_reports_presence_not_values():
     assert report["persisted"] is True
     assert report["all_present"] is False
     assert "SECRET" not in str(report)
+
+
+def test_enforce_region_endpoint_forces_china():
+    """用户选「中国大陆」时必须用 .cn 主机，否则必然 421。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+
+    api = _Api()
+    new = pb.enforce_region_endpoint(api, "cn")
+    assert new == "https://setup.icloud.com.cn/setup/ws/1"
+    assert api._setup_endpoint == new
+
+
+def test_enforce_region_endpoint_global_removes_cn():
+    from igsync import pyicloud_backend as pb
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com.cn/setup/ws/1"
+
+    api = _Api()
+    new = pb.enforce_region_endpoint(api, "global")
+    assert new == "https://setup.icloud.com/setup/ws/1"
+
+
+def test_enforce_region_endpoint_auto_untouched():
+    """auto 不强制，交给分区探测。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+
+    api = _Api()
+    assert pb.enforce_region_endpoint(api, "auto") == "https://setup.icloud.com/setup/ws/1"
+
+
+def test_cookie_jar_report_lists_names_and_domains_not_values():
+    """CookieJar 报告只给键名与域，绝不给值。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _C:
+        def __init__(self, name, domain):
+            self.name = name
+            self.domain = domain
+
+    class _Jar:
+        def __iter__(self):
+            yield _C("X-APPLE-WEBAUTH-TOKEN", ".icloud.com")
+            yield _C("X-APPLE-WEBAUTH-USER", ".icloud.com")
+            yield _C("DSID", "setup.icloud.com")
+
+    class _Session:
+        cookies = _Jar()
+
+    class _Api:
+        session = _Session()
+
+    report = pb.cookie_jar_report(_Api())
+    assert "X-APPLE-WEBAUTH-TOKEN" in report["names"]
+    assert ".icloud.com" in report["domains"]
+    assert "SECRET" not in str(report)

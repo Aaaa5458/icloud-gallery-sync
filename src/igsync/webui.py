@@ -84,6 +84,49 @@ _DEFAULT_2FA_NOTICE = {
 }
 
 
+def _instrument_session(api: Any) -> None:
+    """包装 session.request，记录每步完整 URL / 状态码 / 响应头分区值。
+
+    只记 URL、状态码与 x-apple-user-partition，绝不记 cookie 或 token 值。
+    这是定位「请求打到哪个主机、返回什么、分区是多少」的直接依据。
+    """
+
+    session = getattr(api, "session", None)
+    if session is None or getattr(session, "_igsync_logged", False):
+        return
+    original = getattr(session, "request", None)
+    if original is None:
+        return
+
+    def logged(method, url, *args, **kwargs):
+        try:
+            resp = original(method, url, *args, **kwargs)
+        except Exception as error:  # noqa: BLE001
+            logger.info("→ %s %s = ERR(%s)", method, url, type(error).__name__)
+            raise
+        headers = getattr(resp, "headers", None) or {}
+        partition = ""
+        try:
+            items = headers.items()
+        except AttributeError:
+            items = []
+        for key, value in items:
+            if str(key).lower() == "x-apple-user-partition":
+                partition = str(value)
+                break
+        logger.info(
+            "→ %s %s = %s partition=%s",
+            method, url, getattr(resp, "status_code", "?"), partition or "-",
+        )
+        return resp
+
+    try:
+        session.request = logged
+        session._igsync_logged = True
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _extract_err_code(message: str) -> str:
     """从 Apple 的错误文本里取出数字错误码（如 -21669）。"""
 
@@ -363,6 +406,11 @@ class LoginWebApp:
             except Exception as error:  # noqa: BLE001
                 self._after_login_failure(str(error))
                 raise WebError(_login_error_text(str(error))) from error
+            # 【必须在 accountLogin 之前】先切到正确分区，否则登录请求打错主机
+            try:
+                self._ensure_partition(api)
+            except Exception as error:  # noqa: BLE001
+                logger.info("登录阶段分区切换失败：%s", error)
             self.pending_email = email
             self.pending_region = region
             if getattr(api, "requires_2sa", False):
@@ -429,6 +477,12 @@ class LoginWebApp:
                     "验证码已提交，但会话未被 Apple 信任，未能完成登录。"
                     "请点「重新发送」获取新码后重试；仍失败请查看日志中的错误码。"
                 )
+            # 【关键】trust_session 会发 accountLogin，必须先切到正确分区，
+            # 否则登录请求打到错误主机直接 421（真机那条无 pXX- 前缀的日志）。
+            try:
+                self._ensure_partition(api)
+            except Exception as error:  # noqa: BLE001
+                logger.info("2FA 后分区切换失败：%s", error)
             if not getattr(api, "is_trusted_session", True):
                 try:
                     api.trust_session()
@@ -457,6 +511,33 @@ class LoginWebApp:
             "2FA 验证未通过，原始错误：%s", raw or "无（可能为信任未建立）"
         )
         return False
+
+    def _ensure_partition(self, api: Any) -> str:
+        """登录阶段就切分区 —— **必须在 accountLogin 之前**。
+
+        accountLogin 是 trust_session() 里发的，早于 connect()。若等到 connect
+        才切分区，accountLogin 已经打到错误主机并返回 421 了（真机日志里那条
+        `setup.icloud.com/setup/ws/1/accountLogin` 就是没有 pXX- 前缀的证据）。
+        """
+
+        from .pyicloud_backend import (
+            apply_partition,
+            detect_partition,
+            enforce_region_endpoint,
+        )
+
+        _instrument_session(api)
+        # region 先定基线：国区强制 .cn，再叠加分区
+        region = str(getattr(self.config, "region", "auto") or "auto")
+        enforce_region_endpoint(api, region)
+        partition, diag = detect_partition(api)
+        logger.info("分区探测（登录阶段）：%s", diag)
+        if partition:
+            endpoint = apply_partition(api, partition)
+            logger.info("setup 端点已切换：%s", endpoint)
+        else:
+            logger.info("未拿到分区头，保持原 setup 端点")
+        return partition or ""
 
     def _dispatch_two_factor(self, api: Any) -> None:
         """Best-effort resend; never blocks the response the user is waiting for."""
