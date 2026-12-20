@@ -84,6 +84,30 @@ _DEFAULT_2FA_NOTICE = {
 }
 
 
+#: 稳定的浏览器 UA：与 icloud.com 网页一致，降低被 421 的概率
+BROWSER_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+def apply_browser_ua(api: Any) -> str:
+    """给所有出站请求套上稳定的浏览器 User-Agent。"""
+
+    session = getattr(api, "session", None)
+    if session is None:
+        return ""
+    try:
+        headers = getattr(session, "headers", None)
+        if headers is not None:
+            headers["User-Agent"] = BROWSER_UA
+        logger.info("已设置浏览器 User-Agent")
+    except Exception as error:  # noqa: BLE001
+        logger.info("设置 UA 失败：%s", error)
+    return BROWSER_UA
+
+
 def _instrument_session(api: Any) -> None:
     """包装 session.request，记录每步完整 URL / 状态码 / 响应头分区值。
 
@@ -94,13 +118,26 @@ def _instrument_session(api: Any) -> None:
     session = getattr(api, "session", None)
     if session is None or getattr(session, "_igsync_logged", False):
         return
-    original = getattr(session, "request", None)
-    if original is None:
-        return
+    # request 与 request_raw 都要记录：pyicloud 两条路都走，只包一条会漏日志
+    for name in ("request", "request_raw"):
+        original = getattr(session, name, None)
+        if original is None:
+            continue
+        _wrap_request(session, name, original)
+    try:
+        session._igsync_logged = True
+    except Exception:  # noqa: BLE001
+        pass
 
-    def logged(method, url, *args, **kwargs):
+
+def _wrap_request(session: Any, name: str, original: Any) -> None:
+    """包装单个请求方法，记录完整 URL / 状态码 / 分区头。"""
+
+    def logged(*args, **kwargs):
+        url = args[1] if len(args) > 1 else kwargs.get("url", "?")
+        method = args[0] if args else kwargs.get("method", "?")
         try:
-            resp = original(method, url, *args, **kwargs)
+            resp = original(*args, **kwargs)
         except Exception as error:  # noqa: BLE001
             logger.info("→ %s %s = ERR(%s)", method, url, type(error).__name__)
             raise
@@ -121,8 +158,7 @@ def _instrument_session(api: Any) -> None:
         return resp
 
     try:
-        session.request = logged
-        session._igsync_logged = True
+        setattr(session, name, logged)
     except Exception:  # noqa: BLE001
         pass
 
@@ -527,6 +563,7 @@ class LoginWebApp:
         )
 
         _instrument_session(api)
+        apply_browser_ua(api)
         # region 先定基线：国区强制 .cn，再叠加分区
         region = str(getattr(self.config, "region", "auto") or "auto")
         enforce_region_endpoint(api, region)

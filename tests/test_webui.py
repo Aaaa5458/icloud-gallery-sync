@@ -378,3 +378,69 @@ def test_login_switches_partition_before_accountlogin(tmp_path, monkeypatch):
     app.login("new@example.com", "password", "global")
     # 分区处理必须先于任何业务请求
     assert "PARTITION" in calls, calls
+
+
+def test_apply_browser_ua_sets_stable_header():
+    """清单三：统一稳定的浏览器 UA。"""
+
+    from igsync.webui import BROWSER_UA, apply_browser_ua
+
+    class _Session:
+        headers = {}
+
+    class _Api:
+        session = _Session()
+
+    api = _Api()
+    assert apply_browser_ua(api) == BROWSER_UA
+    assert api.session.headers["User-Agent"] == BROWSER_UA
+    assert "Mozilla" in BROWSER_UA
+
+
+def test_instrument_logs_both_request_paths():
+    """request 与 request_raw 都要记录，否则 pyicloud 的另一条路没日志。"""
+
+    import logging as _logging
+
+    from igsync.webui import _instrument_session
+
+    class _Resp:
+        status_code = 200
+        headers = {"x-apple-user-partition": "5"}
+
+    class _Session:
+        def __init__(self):
+            self.headers = {}
+            self.calls = []
+
+        def request(self, *a, **kw):
+            self.calls.append("request")
+            return _Resp()
+
+        def request_raw(self, *a, **kw):
+            self.calls.append("request_raw")
+            return _Resp()
+
+    class _Api:
+        def __init__(self):
+            self.session = _Session()
+
+    api = _Api()
+    with pytest_logging(_logging):
+        _instrument_session(api)
+        api.session.request("GET", "https://x/a")
+        api.session.request_raw("GET", "https://x/b")
+    assert set(api.session.calls) == {"request", "request_raw"}
+    assert api.session._igsync_logged is True
+
+
+def pytest_logging(mod):
+    """占位上下文管理器。"""
+
+    import contextlib
+
+    @contextlib.contextmanager
+    def _cm():
+        yield
+
+    return _cm()

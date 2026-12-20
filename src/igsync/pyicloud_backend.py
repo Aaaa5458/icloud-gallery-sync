@@ -420,6 +420,32 @@ def establish_web_session(api: Any) -> tuple[bool, list[str]]:
     return PyiCloudBackend._webauth_cookie(api), codes
 
 
+def _complete_session_init(api: Any) -> bool:
+    """缺票时补 validate 与 webservices 初始化，逼出剩余的会话交换。"""
+
+    log = logging.getLogger("igsync")
+    session = getattr(api, "session", None)
+    setup = str(getattr(api, "_setup_endpoint", "") or "")
+    if session is None or not setup:
+        return False
+    try:
+        resp = session.post(f"{setup}/validate", data="null", timeout=25)
+        log.info("补 validate → HTTP %s", getattr(resp, "status_code", "?"))
+    except Exception as error:  # noqa: BLE001
+        log.info("补 validate 失败：%s", error)
+    if PyiCloudBackend._webauth_cookie(api):
+        return True
+    # webservices 初始化：pyicloud 的 _update_state 会据此派生各服务端点
+    try:
+        fn = getattr(api, "_update_state", None)
+        if callable(fn):
+            fn()
+            log.info("已补 webservices 初始化")
+    except Exception as error:  # noqa: BLE001
+        log.info("补 webservices 失败：%s", error)
+    return PyiCloudBackend._webauth_cookie(api)
+
+
 def ensure_web_session(api: Any) -> bool:
     """缺 X-APPLE-WEBAUTH-TOKEN 时，手动补全 web 会话。
 
@@ -444,6 +470,9 @@ def ensure_web_session(api: Any) -> bool:
             return True
     # 票据真正的来源：www.icloud.com 的 web 会话
     ok, codes = establish_web_session(api)
+    if not ok:
+        # 仍缺票：补 validate 与 webservices 初始化，逼出剩余的会话交换
+        ok = _complete_session_init(api)
     if ok:
         log.info("web 会话已补全（www 访问）状态 %s", ",".join(codes))
         return True

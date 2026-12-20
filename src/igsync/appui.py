@@ -187,6 +187,7 @@ class SyncController:
     # ---- worker -------------------------------------------------------
     def _run(self, kind: str) -> None:
         state = None
+        logger.info("%s job started", kind)
         try:
             config = load_config(self.config_path)
             level = getattr(logging, config.log_level.upper(), logging.INFO)
@@ -196,9 +197,11 @@ class SyncController:
             with ProcessLock(Path(config.state_dir) / "sync.lock"):
                 state = State(config.state_db_path)
                 backend = self._backend_factory(config)
+                logger.info("%s job: 正在连接 iCloud…", kind)
                 connect = getattr(backend, "connect", None)
                 if callable(connect):
                     connect()
+                logger.info("%s job: 连接完成，开始执行", kind)
                 engine = Engine(
                     config,
                     state,
@@ -208,7 +211,9 @@ class SyncController:
                     progress=self._progress,
                 )
                 if kind == "plan":
+                    logger.info("%s job: 正在扫描照片库（只读，不传输）…", kind)
                     payload = asdict(engine.plan_once())
+                    logger.info("%s job ended ok", kind)
                 elif kind == "sync":
                     payload = asdict(engine.sync_once())
                 else:
@@ -252,6 +257,27 @@ class SyncController:
                 self._progress.report(phase="verify", done=True)
             except Exception:  # noqa: BLE001
                 pass
+
+
+def _user_agent_of(api) -> str:
+    """当前请求用的 User-Agent（诊断用）。"""
+
+    try:
+        session = getattr(api, "session", None)
+        headers = getattr(session, "headers", None) or {}
+        return str(headers.get("User-Agent", ""))[:80]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _terms_pending(api) -> bool:
+    """是否因未接受新条款而受限（需去浏览器登录 icloud.com 处理）。"""
+
+    try:
+        data = getattr(api, "data", None) or {}
+        return bool(data.get("termsUpdateNeeded"))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 class AppWebApp(LoginWebApp):
@@ -304,6 +330,26 @@ class AppWebApp(LoginWebApp):
             return cookie_jar_report(api) if api is not None else {}
         except Exception:  # noqa: BLE001
             return {}
+
+    def _diag_summary(self) -> str:
+        """一行关键诊断：分区/端点/票据/区域，421 时直接可见。"""
+
+        try:
+            api = getattr(self, "authenticated_api", None)
+            endpoint = str(getattr(api, "_setup_endpoint", "") or "-")
+            partition = str(getattr(api, "_igsync_partition", "") or "-")
+            tickets = self._cookie_presence_safe(api)
+            got = ",".join(k.split("-")[-1] for k, v in tickets.items() if v) or "无"
+            region = str(getattr(self.config, "region", "auto") or "auto")
+            extra = ""
+            if _terms_pending(api):
+                extra = " 且检测到未接受新条款：请先在浏览器登录 icloud.com 检查并接受最新条款"
+            return (
+                f"setup={endpoint} partition={partition} "
+                f"region={region} 已获票据={got}{extra}"
+            )
+        except Exception:  # noqa: BLE001
+            return "诊断不可用"
 
     @staticmethod
     def _cookie_presence_safe(api) -> dict:
@@ -434,6 +480,8 @@ class AppWebApp(LoginWebApp):
         data["web_tickets"] = self._cookie_presence_safe(api)
         data["region"] = str(getattr(config, "region", "") or "")
         data["cookie_jar"] = self._cookie_jar_report_safe(api)
+        data["user_agent"] = _user_agent_of(api)
+        data["terms_pending"] = _terms_pending(api)
         if data.get("session_exists"):
             self.session_notice = None
         try:
