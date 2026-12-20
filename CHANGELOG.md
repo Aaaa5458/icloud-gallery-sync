@@ -2,6 +2,48 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.3.3 — 2026-12-20
+
+按你的排查清单实现第 1、2 点（421 最核心路径）。
+
+### 1. 账号分区探测（最高优先级）
+
+**之前的问题**：分片探测是**盲试** p0/p1/p24..p26，碰运气。而 Apple 其实
+**直接告诉**账号落在哪个分区 —— `setup/ws/1/validate` 响应头
+**`x-apple-user-partition`**。路由错服务器正是 421 的头号原因。
+
+- **`detect_partition()`**：POST validate 读该响应头。**即使响应体是 421，
+  响应头仍带这个值**，所以不用等认证成功 —— 这正是我们要它的场景；
+- **`apply_partition()`**：把 setup 端点改写为 `p{N}-setup.icloud.com`，
+  国区账号保留 `.cn` 主机，并记录原端点与分区值供诊断；
+- **`probe_shard_endpoint()`**：先用已知分区，只在未知或失败时才回退盲试。
+
+### 2. Web 会话建立流程完善
+
+- **完整会话序列**：`/` → `/home` → `/photos`，全程跟随重定向，
+  让 Apple 逐站下发 `X-APPLE-WEBAUTH-*` 并由 `_save_session_data` 落盘；
+- **每跳后打印 cookie 键名存在性**（绝不打印值）；
+- **`verify_web_cookies()`**：确认三张票已写入 jar **并落盘**。
+
+### 5. 诊断输出强化
+
+「复制诊断信息」现在明确给出：
+- `setup_endpoint`（当前使用的端点）
+- `partition`（`x-apple-user-partition` 实际值）
+- `web_tickets`（关键 cookie 键名是否存在，只布尔）
+- 连同 `web_session_codes` / `shard_tried` / `trusted_session`
+
+### 校验
+
+- **119 个离线测试通过**（+5），`ruff` 全过；
+- 新增测试：响应头读取（大小写不敏感、缺失）、.com/.cn 端点改写、
+  cookie 存在性报告不含值。
+
+### 待办（第 3、4 点）
+
+- **备用认证模式**（手动注入浏览器 cookie）：实验性，需你确认后做；
+- **User-Agent 测试**：需真机验证哪个 UA 不触发 421。
+
 ## 0.3.2 — 2026-12-20
 
 **更正：0.3.1 并未真正修复日志竖排**，本版才是。感谢「你自己试试」——
