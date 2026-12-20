@@ -979,7 +979,7 @@ button.block { width:100%; }
   font:var(--fs-cap)/1.7 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   /* 块级纵向 + 允许长路径换行，但每条日志占独立整行，绝不竖排/多列 */
   white-space:pre-wrap; overflow-wrap:anywhere; word-break:normal;
-  text-align:left; line-break:anywhere; }
+  text-align:left; }
 /* 每条日志独立成块：inline span 会让多条日志混流，长路径一断行就挤成竖排 */
 #log-box > span, #log-box > div { display:block; min-width:0;
   max-width:100%; white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -990,6 +990,9 @@ button.block { width:100%; }
 #log-box.empty-log { display:flex; align-items:center; justify-content:center;
   min-height:120px; color:var(--muted); font-family:inherit;
   background:var(--card); }
+/* 一旦有内容就回到块级纵向流，绝不让子项并排 */
+#log-box:not(.empty-log) { display:block; }
+#log-box:not(.empty-log) > * { display:block; min-width:0; max-width:100%; }
 /* 浏览器自动填充会给输入框铺浅蓝底，统一掉 */
 input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:focus {
   -webkit-text-fill-color: var(--text);
@@ -1815,7 +1818,13 @@ let logRaw = [];
 
 function appendLogs(items) {
   const box = $("log-box");
-  if (box.dataset.init !== "1") { box.textContent = ""; box.dataset.init = "1"; }
+  if (box.dataset.init !== "1") {
+    box.textContent = "";
+    box.dataset.init = "1";
+    // 关键：empty-log 让 log-box 变 flex 居中，不摘掉的话每条日志会成
+    // flex item 并排，日志被挤成竖列（真机竖排的真正根因）。
+    box.classList.remove("empty-log");
+  }
   const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   for (const item of items) {
     const text = item.text;
