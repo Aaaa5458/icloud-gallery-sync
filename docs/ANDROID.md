@@ -12,7 +12,7 @@
 ### 安装
 
 1. 从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-   `icloud-gallery-sync-v0.3.1-arm64.apk`（当前只提供 arm64 版本）；
+   `icloud-gallery-sync-v0.3.2-arm64.apk`（当前只提供 arm64 版本）；
 2. 打开 APK 安装。系统会提示「不允许安装未知来源应用」，在设置里允许当前安装器即可；
 3. 打开应用，按引导授予两组权限：
 

@@ -2,7 +2,43 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
-## 0.3.1 — 2026-12-20
+## 0.3.2 — 2026-12-20
+
+**更正：0.3.1 并未真正修复日志竖排**，本版才是。感谢「你自己试试」——
+正是自己跑真实渲染路径才暴露出来。
+
+### 为什么 0.3.1 没修好
+
+0.3.1 把原因归为 inline span，并用**手工拼接的 HTML** 验证，没走真实的
+`appendLogs()` 路径，所以漏掉了真正的问题。
+
+### 真正根因（computed style 实证）
+
+日志框初始是 `<pre class="empty-log">`（空态居中占位），对应
+`#log-box.empty-log { display:flex; align-items:center; justify-content:center }`。
+`appendLogs()` 只清了 `textContent`，**没摘掉 `empty-log` class** →
+日志框一直是 **flex 容器** → 每条日志成 **flex item 并排** → 竖列多列。
+
+实测 computed style：
+- 修复前：`log-box display=flex`，span `x=46/170/388`（并排）
+- 修复后：`log-box display=block`，span `x=46, y=83→144→226, w=408`（垂直堆叠）
+
+### 修复
+
+1. `appendLogs()` 有内容即 `classList.remove("empty-log")`；
+2. CSS 双保险：`:not(.empty-log)` 强制块级流 + 子项 `display:block`；
+3. 去掉 `line-break:anywhere`（逐字符断行）。
+
+### 验证（走真实渲染路径）
+
+用真实 `appendLogs()` + computed style dump + 截图三重验证：
+每条日志独立整行、垂直排列，长路径在自己行内换行，级别配色清晰。
+
+### 校验
+
+**114 个离线测试通过**，`ruff` 全过。
+
+## 0.3.1 — 2026-12-20（未真正修复，已被 0.3.2 取代）
 
 真机回归修复。
 
