@@ -152,11 +152,24 @@ _SHARD_CANDIDATES = (0, 1, 24, 25, 26)
 _PARTITION_HEADER = "x-apple-user-partition"
 
 
+def _region_from_421_body(body: str) -> str | None:
+    """从 421/validate 响应体里识别国区信号（domainToUse 或 requestInfo.country=CN）。"""
+
+    region = parse_domain_to_use(body)
+    if region:
+        return region
+    if re.search(r'"country"\s*:\s*"CN"', body, re.IGNORECASE):
+        return "cn"
+    return None
+
+
 def detect_partition(api: Any) -> tuple[str | None, str]:
     """向 setup 端点发 validate，读 x-apple-user-partition 响应头。
 
     账号分区决定后续请求该路由到哪个 p{N}-setup 主机，是 421 的常见根因。
     **即使响应体是 421，响应头仍会带这个值**，所以不用等认证成功。
+    pyicloud 在 421 时会把响应包成异常抛出，响应挂在 ``error.response``，
+    这里一并读取，避免分区与国区信号被异常吞掉。
     返回 (partition 值, 诊断串) —— 只含状态码与分区值，不含任何 cookie。
     """
 
@@ -165,24 +178,41 @@ def detect_partition(api: Any) -> tuple[str | None, str]:
     setup = str(getattr(api, "_setup_endpoint", "") or "")
     if session is None or not setup:
         return None, "无 session/setup 端点"
+    resp = None
+    code: Any = "?"
     try:
         resp = session.post(f"{setup}/validate", data="null", timeout=25)
         code = getattr(resp, "status_code", "?")
     except Exception as error:  # noqa: BLE001
-        log.info("分区探测请求失败：%s", error)
-        return None, f"validate=ERR({type(error).__name__})"
-    partition = None
+        resp = getattr(error, "response", None)
+        code = getattr(resp, "status_code", f"ERR({type(error).__name__})") if resp is not None else f"ERR({type(error).__name__})"
+    if resp is None:
+        log.info("分区探测请求失败：无响应（%s）", code)
+        return None, f"validate={code}"
     headers = getattr(resp, "headers", None) or {}
     try:
         items = headers.items()
     except AttributeError:
         items = []
+    partition = None
     for key, value in items:
         if str(key).lower() == _PARTITION_HEADER:
             partition = str(value).strip()
             break
-    log.info("分区探测：validate=%s, %s=%s", code, _PARTITION_HEADER, partition)
-    return partition, f"validate={code},{_PARTITION_HEADER}={partition}"
+    try:
+        body = (getattr(resp, "text", "") or "")[:2000]
+    except Exception:  # noqa: BLE001
+        body = ""
+    region = apply_domain_hint(api, body, str(headers.get("Location") or ""))
+    if region is None:
+        region = _region_from_421_body(body)
+        if region:
+            switch_region_domain(api, region)
+    log.info(
+        "分区探测：validate=%s, %s=%s, region=%s",
+        code, _PARTITION_HEADER, partition, region or "-",
+    )
+    return partition, f"validate={code},{_PARTITION_HEADER}={partition},region={region or '-'}"
 
 
 SESSION_STATE_NAME = "session_state.json"
@@ -706,8 +736,16 @@ class PyiCloudBackend:
 
         账号分区不匹配（auto 选了 .com 而账号在中国区，或反之）会直接
         导致 setup/ws/1/validate 返回 421，且症状与「缺 cookie」相同。
+        已通过 domainToUse / country=CN 确认的区域不再来回切换，否则会把
+        刚纠正好的 .cn 又打回 .com 造成 302/421 循环。
         """
 
+        if str(getattr(api, "_igsync_domain_hint", "") or "") in {"cn", "global"}:
+            logging.getLogger("igsync").info(
+                "区域已由 Apple 明确为 %s，跳过 .com/.cn 来回切换",
+                api._igsync_domain_hint,
+            )
+            return
         current = str(getattr(api, "_setup_endpoint", "") or "")
         if not current:
             return
@@ -757,11 +795,15 @@ class PyiCloudBackend:
             logging.getLogger("igsync").info(
                 "复用登录会话，跳过 accountLogin"
             )
-        # 【最高优先级】账号分区：从 validate 响应头读 x-apple-user-partition，
-        # 把 setup 端点修正到 p{N}-setup 主机。路由错服务器就是 421 的头号原因，
-        # 必须在任何补全/盲试之前先纠对路由。
+        # 【最高优先级】账号分区/区域：从 validate 响应头读 x-apple-user-partition，
+        # 并从 421 响应体消费国区信号（domainToUse / country=CN）。路由错服务器就是
+        # 421 的头号原因，必须在任何补全/盲试之前先纠对路由。
+        _before = str(getattr(api, "_setup_endpoint", "") or "")
         _partition, _pdiag = detect_partition(api)
-        if _partition:
+        _after = str(getattr(api, "_setup_endpoint", "") or "")
+        # 只有端点未被 detect_partition 切过域时才叠加分区前缀：
+        # 切域后 Apple 响应头里的 partition 属于旧域，套上去反而指错分片。
+        if _partition and _before == _after:
             apply_partition(api, _partition)
         logging.getLogger("igsync").info("分区诊断：%s", _pdiag)
         if not self._webauth_cookie(api):

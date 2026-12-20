@@ -895,9 +895,11 @@ try {
 }
 * { box-sizing:border-box; }
 html { -webkit-text-size-adjust:100%; }
-body { margin:0; padding:0 0 74px; background:var(--bg); color:var(--text);
+body { margin:0; background:var(--bg); color:var(--text);
        font:var(--fs-body)/1.55 system-ui,-apple-system,"PingFang SC","Noto Sans SC",sans-serif; }
-main { max-width:560px; margin:0 auto; padding:0 var(--s3); }
+/* 底部留出固定导航栏 + 手势区高度，避免设置页末尾说明被遮住 */
+main { max-width:560px; margin:0 auto;
+       padding:0 var(--s3) calc(78px + env(safe-area-inset-bottom)); }
 [hidden] { display:none !important; }
 
 /* ---- 顶部 ---- */
@@ -965,7 +967,7 @@ p { margin:6px 0; }
                 letter-spacing:-.2px; }
 .stat-cell .v.tight { font-size:16px; letter-spacing:-.2px; }
 .stat-cell .breakdown { margin-top:4px; color:var(--muted); font-weight:400;
-  font-size:var(--fs-cap); }
+  font-size:var(--fs-cap); line-height:1.45; overflow-wrap:anywhere; }
 .stat-line { display:flex; flex-wrap:wrap; gap:4px 14px; margin-top:var(--s2);
              padding-top:11px; border-top:.5px solid var(--hair);
              font-size:var(--fs-cap); color:var(--muted);
@@ -1070,11 +1072,11 @@ button.block { width:100%; }
 .chipbtn.on { background:var(--text); color:var(--card); border-color:var(--text); }
 
 /* ---- 日志 ---- */
-#log-box { display:block; margin:0; padding:12px; width:100%;
-  box-sizing:border-box; max-height:46vh; overflow-y:auto; overflow-x:hidden;
+#log-box { display:block; margin:0; padding:10px; width:100%;
+  box-sizing:border-box; max-height:56vh; overflow-y:auto; overflow-x:hidden;
   background:#101012; border:1px solid var(--line); border-radius:var(--r-ctl);
   color:#c9c9cf;
-  font:var(--fs-cap)/1.7 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  font:11px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   /* 块级纵向 + 允许长路径换行，但每条日志占独立整行，绝不竖排/多列 */
   white-space:pre-wrap; overflow-wrap:anywhere; word-break:normal;
   text-align:left; }
@@ -1106,7 +1108,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
   word-break:break-all; font:11px/1.6 ui-monospace,Menlo,Consolas,monospace;
   max-height:160px; overflow:auto; }
 .logbar { display:flex; flex-wrap:wrap; gap:var(--s1); margin-top:10px; }
-.logbar button { min-height:38px; padding:0 13px; font-size:var(--fs-cap); }
+.logbar button { flex:1 1 auto; min-height:38px; padding:0 10px; font-size:var(--fs-cap); }
 
 #result-box { margin:0; padding:12px; background:var(--card);
   border:1px solid var(--line); border-radius:var(--r-ctl);
@@ -1123,16 +1125,19 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 /* 会话过期必须主动告知，不能只躺在日志里 */
 .notice { max-width:560px; margin:0 auto 4px; padding:9px 12px;
   display:flex; align-items:center; gap:10px;
-  font-size:var(--fs-cap); font-weight:600;
+  font-size:var(--fs-cap); font-weight:600; line-height:1.5;
   background:color-mix(in srgb, var(--warn) 12%, var(--card));
   border:1px solid color-mix(in srgb, var(--warn) 45%, transparent);
   border-radius:var(--r-ctl); }
-.notice span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis;
-  white-space:nowrap; }
+/* 421/过期提示较长，必须完整换行显示，不能被单行省略号裁掉 */
+.notice span { flex:1; min-width:0; overflow-wrap:anywhere; white-space:normal; }
 .notice.warn { background:color-mix(in srgb, var(--warn) 12%, var(--card));
   border-color:color-mix(in srgb, var(--warn) 45%, transparent); }
-.notice button { min-height:36px; padding:0 14px; font-size:var(--fs-cap);
+.notice button { flex:0 0 auto; min-height:36px; padding:0 14px; font-size:var(--fs-cap);
   background:var(--warn); border-color:var(--warn); color:#fff; }
+/* 设置页两栏（最近天数/保留空间、下载目录/选择按钮）并排对齐 */
+.row { display:flex; align-items:flex-end; gap:var(--s2); }
+.row > div, .row > input { flex:1; min-width:0; }
 .set-row { display:flex; align-items:center; justify-content:space-between;
   gap:10px; padding:11px 0; border-bottom:.5px solid var(--hair);
   font-size:var(--fs-body); }
@@ -1400,7 +1405,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
     <h2 class="sec">日志</h2>
     <pre id="log-box" class="empty-log">暂无日志</pre>
     <div class="logbar">
-      <button type="button" id="btn-clearlog">清空显示（不影响日志文件）</button>
+      <button type="button" id="btn-clearlog" title="仅清空页面显示，不影响日志文件">清空显示</button>
       <button type="button" id="btn-copylog">复制脱敏日志</button>
       <button type="button" id="btn-selfcheck">环境自检</button>
       <button type="button" id="btn-diag">复制诊断信息</button>

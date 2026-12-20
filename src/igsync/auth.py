@@ -157,6 +157,21 @@ def create_service(config: Config, password: str | None = None):
         raise AuthRequiredError(
             f"会话已过期或不可用，请重新登录：{last_error}"
         ) from last_error
+    # accountLogin 200 只建立 setup 票据，X-APPLE-WEBAUTH-TOKEN 需要访问
+    # www.icloud.com.cn 的 web 会话才下发；缺票时补建一次，并把已纠正的
+    # 国区域端点落盘，避免下次预览又从裸 setup.icloud.com 起步吃 302/421。
+    try:
+        from .pyicloud_backend import (
+            PyiCloudBackend,
+            establish_web_session,
+            save_session_state,
+        )
+
+        if not PyiCloudBackend._webauth_cookie(service):
+            establish_web_session(service)
+        save_session_state(config, service)
+    except Exception as error:  # noqa: BLE001
+        logger.info("补全 web 会话 / 落盘区域状态失败（不阻断）：%s", error)
     return service
 
 
@@ -164,8 +179,9 @@ def _prepare_service_session(service: Any, config: Config) -> None:
     """在 accountLogin 之前装好请求日志、区域端点与分区状态。
 
     accountLogin 在 authenticate() 里发出；必须在它之前把日志包装与区域/
-    分区端点定好，才能捕获并消费 Apple 的 302 domainToUse，
-    否则登录请求打到裸 setup.icloud.com 直接 421（真机日志实证）。
+    分区端点定好，才能捕获并消费 Apple 的 302 domainToUse 或 validate 421
+    响应体里的 country=CN，否则登录请求打到裸 setup.icloud.com 直接 421
+    （真机日志实证）。
     """
 
     try:
@@ -173,6 +189,7 @@ def _prepare_service_session(service: Any, config: Config) -> None:
             apply_partition,
             detect_partition,
             enforce_region_endpoint,
+            switch_region_domain,
         )
         from .webui import _instrument_session, apply_browser_ua
 
@@ -181,16 +198,23 @@ def _prepare_service_session(service: Any, config: Config) -> None:
         region = str(getattr(config, "region", "auto") or "auto")
         enforce_region_endpoint(service, region)
         # 优先复用落盘的分区/端点/domainToUse，避免退回裸 setup.icloud.com
+        saved: dict = {}
         try:
             from .pyicloud_backend import load_session_state, restore_session_state
 
-            _saved = load_session_state(config)
-            if _saved:
-                restore_session_state(service, _saved)
+            saved = load_session_state(config)
+            if saved:
+                restore_session_state(service, saved)
+                # 已确认国区但配置仍是 auto 时，直接沿用 .cn，不再绕 302
+                if region == "auto" and saved.get("domain_hint") == "cn":
+                    switch_region_domain(service, "cn")
         except Exception as error:  # noqa: BLE001
             logger.info("恢复会话状态失败：%s", error)
+        _before = str(getattr(service, "_setup_endpoint", "") or "")
         _partition, _pdiag = detect_partition(service)
-        if _partition:
+        _after = str(getattr(service, "_setup_endpoint", "") or "")
+        # 切域后 Apple 响应头的 partition 属于旧域，不要套到新域主机上
+        if _partition and _before == _after:
             apply_partition(service, _partition)
         logger.info("登录前分区处理：%s → %s", _pdiag,
                     getattr(service, "_setup_endpoint", "?"))

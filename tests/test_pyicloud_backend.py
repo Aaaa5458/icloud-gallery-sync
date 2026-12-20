@@ -1285,3 +1285,55 @@ def test_session_state_round_trip_preserves_cn_domain():
     assert fresh._home_endpoint == "https://www.icloud.com.cn"
     assert fresh.session.headers["Origin"] == "https://www.icloud.com.cn"
 
+
+def test_detect_partition_reads_421_exception_and_switches_cn():
+    """validate 421 抛异常时，仍要从 error.response 读分区与 country=CN。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Response:
+        status_code = 421
+        headers = {"x-apple-user-partition": "43"}
+        text = (
+            '{"success":false,"requestInfo":[{"country":"CN","region":"BJ"}],'
+            '"reasonCode":"1008","error":"Missing X-APPLE-WEBAUTH-TOKEN cookie"}'
+        )
+
+    class _ApiError(Exception):
+        response = _Response()
+
+    class _Session:
+        headers = {"Origin": "https://www.icloud.com", "Referer": "https://www.icloud.com/"}
+
+        def post(self, url, **kw):
+            raise _ApiError("Authentication required for Account. (421)")
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+        _home_endpoint = "https://www.icloud.com"
+
+        def __init__(self):
+            self.session = _Session()
+
+    api = _Api()
+    partition, diag = pb.detect_partition(api)
+    assert partition == "43"
+    assert "region=cn" in diag
+    assert api._setup_endpoint == "https://setup.icloud.com.cn/setup/ws/1"
+    assert api._home_endpoint == "https://www.icloud.com.cn"
+    assert api.session.headers["Origin"] == "https://www.icloud.com.cn"
+
+
+def test_alternate_endpoint_respects_confirmed_domain():
+    """已确认国区后，421 兜底不得把 .cn 又切回 .com。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com.cn/setup/ws/1"
+        _igsync_domain_hint = "cn"
+
+    api = _Api()
+    pb.PyiCloudBackend(None)._alternate_setup_endpoint(api)
+    assert api._setup_endpoint == "https://setup.icloud.com.cn/setup/ws/1"
+

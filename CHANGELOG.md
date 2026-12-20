@@ -2,6 +2,24 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.3.11 — 2026-12-20
+
+**核心**：修复 0.3.10 国区识别过晚的问题——`validate` 返回 421 时 pyicloud 把响应包成异常抛出，
+响应体里的 `country=CN` 被吞，导致即使 302 已经切到 `.cn`，预览任务仍报「照片库访问受限（421）」、
+扫描后一直空闲。同时优化状态提示与日志页排版。
+
+- **提前识别国区**：`detect_partition()` 改读 `error.response`，从 421 响应体的 `country=CN`
+  或 `domainToUse` 立即切到 `setup.icloud.com.cn` / `www.icloud.com.cn` 并同步请求头；
+- **会话状态复用**：`_prepare_service_session()` 复用落盘 `domain_hint=cn`，配置 `auto` 时也直接走
+  `.cn`，不再从裸 `setup.icloud.com` 起步吃 302/421；`_finish()` 登录后把 `region` 固化为 `cn`；
+- **避免旧域分区串台**：切域后不再把旧域响应头的 `x-apple-user-partition` 套到新域主机；
+  已确认区域后 `_alternate_setup_endpoint()` 跳过 `.com/.cn` 来回切换；
+- **补全 Web 会话票据**：`create_service()` 认证成功后若缺 `X-APPLE-WEBAUTH-TOKEN`，
+  访问 `www.icloud.com.cn` 补建 web 会话并落盘状态，消除 421「Missing X-APPLE-WEBAUTH-TOKEN cookie」；
+- **界面排版**：长提示（421/会话过期）改为完整换行不再单行省略；补齐设置页两栏对齐；
+  日志区放大可滚动高度、调小等宽字号、按钮均匀换行；底部导航留白避免裁切设置页末尾说明；
+- **校验**：新增 2 个回归测试，共 146 个离线测试通过，`ruff` 与版本一致性检查通过。
+
 ## 0.3.10 — 2026-12-20
 
 **核心**：修复国区账号 `accountLogin = 302 {"domainToUse":"iCloud.com.cn"}` 未被消费，

@@ -440,6 +440,17 @@ class LoginWebApp:
 
         self.config.apple_id = self.pending_email or self.config.apple_id
         self.config.region = self.pending_region or self.config.region
+        # 登录阶段若 Apple 已明确国区（domainToUse / country=CN），把 region
+        # 固化成 cn，后续预览/同步从构造起就走 setup.icloud.com.cn，不再绕 302
+        if (
+            self.config.region == "auto"
+            and (
+                getattr(api, "_igsync_domain_hint", "") == "cn"
+                or getattr(api, "_is_china_mainland", False)
+            )
+        ):
+            self.config.region = "cn"
+            logger.info("登录识别为国区，region 固化为 cn")
         try:
             save_config(self.config, self.config_path)
         except Exception as error:  # noqa: BLE001
@@ -630,11 +641,15 @@ class LoginWebApp:
         # region 先定基线：国区强制 .cn，再叠加分区
         region = str(getattr(self.config, "region", "auto") or "auto")
         enforce_region_endpoint(api, region)
+        before = str(getattr(api, "_setup_endpoint", "") or "")
         partition, diag = detect_partition(api)
+        after = str(getattr(api, "_setup_endpoint", "") or "")
         logger.info("分区探测（登录阶段）：%s", diag)
-        if partition:
+        if partition and before == after:
             endpoint = apply_partition(api, partition)
             logger.info("setup 端点已切换：%s", endpoint)
+        elif after != before:
+            logger.info("已按国区信号切换到 %s", after)
         else:
             logger.info("未拿到分区头，保持原 setup 端点")
         return partition or ""
