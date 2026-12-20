@@ -134,14 +134,7 @@ def _instrument_session(api: Any) -> None:
 def _wrap_request(session: Any, name: str, original: Any) -> None:
     """包装单个请求方法，记录完整 URL / 状态码 / 分区头。"""
 
-    def logged(*args, **kwargs):
-        url = args[1] if len(args) > 1 else kwargs.get("url", "?")
-        method = args[0] if args else kwargs.get("method", "?")
-        try:
-            resp = original(*args, **kwargs)
-        except Exception as error:  # noqa: BLE001
-            logger.info("→ %s %s = ERR(%s)", method, url, type(error).__name__)
-            raise
+    def _inspect_response(url: str, method: str, resp: Any) -> None:
         headers = getattr(resp, "headers", None) or {}
         partition = ""
         try:
@@ -157,13 +150,54 @@ def _wrap_request(session: Any, name: str, original: Any) -> None:
             "→ %s %s = %s partition=%s",
             method, url, status, partition or "-",
         )
+        body_raw = ""
         # accountLogin 是 421 的高发点：把响应体（脱敏）也落日志
         if "accountLogin" in str(url) or status not in (200, "200", "?"):
             try:
-                body = redact((getattr(resp, "text", "") or "")[:300])
+                body_raw = (getattr(resp, "text", "") or "")[:300]
+                body = redact(body_raw)
             except Exception:  # noqa: BLE001
                 body = "(不可读)"
             logger.info("   └ 响应体：%s", body)
+        # 【关键】消费 accountLogin 302 的 domainToUse：国区账号但打到 .com
+        # 主机时，Apple 会回 302 + {"domainToUse":"iCloud.com.cn"}。以前只把
+        # 它打进日志却不处理，后续请求继续打错域 → 421 / 无云端清单。
+        if "accountLogin" in str(url) and body_raw:
+            try:
+                location = ""
+                try:
+                    location = str(headers.get("Location") or "")
+                except Exception:  # noqa: BLE001
+                    pass
+                if str(status).startswith("3") or "domainToUse" in body_raw or location:
+                    from .pyicloud_backend import apply_domain_hint
+
+                    api = getattr(session, "service", None)
+                    if api is not None:
+                        region = apply_domain_hint(api, body_raw, location)
+                        if region:
+                            logger.info(
+                                "已消费 accountLogin domainToUse=%s → %s",
+                                region, getattr(api, "_setup_endpoint", "?"),
+                            )
+            except Exception as error:  # noqa: BLE001
+                logger.info("解析 domainToUse 失败（不阻断）：%s", error)
+
+    def logged(*args, **kwargs):
+        url = args[1] if len(args) > 1 else kwargs.get("url", "?")
+        method = args[0] if args else kwargs.get("method", "?")
+        try:
+            resp = original(*args, **kwargs)
+        except Exception as error:  # noqa: BLE001
+            # pyicloud 的 _request() 在 302/421 时会直接抛异常，响应挂在
+            # error.response 上；这条路径同样要记录并消费 domainToUse。
+            resp = getattr(error, "response", None)
+            if resp is not None:
+                _inspect_response(url, method, resp)
+            else:
+                logger.info("→ %s %s = ERR(%s)", method, url, type(error).__name__)
+            raise
+        _inspect_response(url, method, resp)
         return resp
 
     try:

@@ -290,3 +290,113 @@ def test_reuse_failure_real_token_expiry_is_relogin(tmp_path, monkeypatch):
         raise AssertionError("应当要求重新登录")
     except AuthRequiredError as error:
         assert "重新登录" in str(error)
+
+
+def test_wrap_request_consumes_domain_to_use_302():
+    """accountLogin 302 + domainToUse 必须切到国区域并留下重放标记。"""
+
+    from igsync import webui
+
+    class _Response:
+        status_code = 302
+        headers = {}
+        text = '{"domainToUse":"iCloud.com.cn"}'
+
+    class _Session:
+        headers = {
+            "Origin": "https://www.icloud.com",
+            "Referer": "https://www.icloud.com/",
+        }
+
+        def __init__(self, api):
+            self.service = api
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+        _home_endpoint = "https://www.icloud.com"
+
+        def __init__(self):
+            self.session = _Session(self)
+
+    api = _Api()
+    webui._wrap_request(api.session, "request", lambda *a, **kw: _Response())
+    resp = api.session.request(
+        "POST", "https://setup.icloud.com/setup/ws/1/accountLogin"
+    )
+    assert resp.status_code == 302
+    assert api._setup_endpoint == "https://setup.icloud.com.cn/setup/ws/1"
+    assert api._home_endpoint == "https://www.icloud.com.cn"
+    assert api.session.headers["Origin"] == "https://www.icloud.com.cn"
+    assert api.session._igsync_domain_redirect is True
+
+
+def test_wrap_request_consumes_domain_to_use_when_pyiCloud_raises():
+    """pyicloud 把 302 包成异常抛出时，也要从 error.response 消费 domainToUse。"""
+
+    from igsync import webui
+
+    class _Response:
+        status_code = 302
+        headers = {}
+        text = '{"domainToUse":"iCloud.com.cn"}'
+
+    class _Session:
+        headers = {"Origin": "https://www.icloud.com", "Referer": "https://www.icloud.com/"}
+
+        def __init__(self, api):
+            self.service = api
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+        _home_endpoint = "https://www.icloud.com"
+
+        def __init__(self):
+            self.session = _Session(self)
+
+    class _WithResponse(Exception):
+        response = _Response()
+
+    api = _Api()
+
+    def boom(*a, **kw):
+        raise _WithResponse("302")
+
+    webui._wrap_request(api.session, "request", boom)
+    try:
+        api.session.request("POST", "https://setup.icloud.com/setup/ws/1/accountLogin")
+    except _WithResponse:
+        pass
+    assert "icloud.com.cn" in api._setup_endpoint
+    assert api.session._igsync_domain_redirect is True
+
+
+def test_authenticate_replays_after_domain_to_use_302(monkeypatch):
+    """国区 302 切域后，authenticate 要能重放一次并成功。"""
+
+    from igsync import auth as _auth
+
+    attempts = []
+
+    class _Session:
+        _igsync_domain_redirect = False
+
+    class _Service:
+        def __init__(self):
+            self.session = _Session()
+            self._setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+
+        def authenticate(self):
+            attempts.append(self._setup_endpoint)
+            if len(attempts) == 1:
+                # 模拟请求包装器捕获 302 并切域
+                from igsync.pyicloud_backend import apply_domain_hint
+
+                apply_domain_hint(self, '{"domainToUse":"iCloud.com.cn"}')
+                raise RuntimeError("Invalid authentication token (302)")
+            return None
+
+    service = _Service()
+    monkeypatch.setattr(_auth.time, "sleep", lambda _s: None)
+    assert _auth._authenticate_with_domain_retry(service, ()) is None
+    assert len(attempts) == 2
+    assert "icloud.com.cn" in attempts[1]

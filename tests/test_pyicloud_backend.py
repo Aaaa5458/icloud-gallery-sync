@@ -1203,3 +1203,85 @@ def test_media_type_detection_handles_missing_item_type():
     unknown.filename = "IMG_1234.MOV"
     assert backend._media_type_of(unknown) == "video"
 
+
+def test_parse_domain_to_use_from_302_body_and_location():
+    """accountLogin 302 的 domainToUse / Location 都能归一成 cn/global。"""
+
+    from igsync import pyicloud_backend as pb
+
+    assert pb.parse_domain_to_use('{"domainToUse":"iCloud.com.cn"}') == "cn"
+    assert pb.parse_domain_to_use("domainToUse: icloud.com.cn") == "cn"
+    assert pb.parse_domain_to_use("{}", "https://setup.icloud.com.cn/setup/ws/1") == "cn"
+    assert pb.parse_domain_to_use('{"domainToUse":"iCloud.com"}') == "global"
+    assert pb.parse_domain_to_use("{}") is None
+
+
+def test_switch_region_domain_updates_endpoint_home_and_headers():
+    """切到国区时 setup/home/Origin/Referer 必须一起改，且保留分区前缀。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Session:
+        def __init__(self):
+            self.headers = {
+                "Origin": "https://www.icloud.com",
+                "Referer": "https://www.icloud.com/",
+            }
+
+    class _Api:
+        _setup_endpoint = "https://p24-setup.icloud.com/setup/ws/1"
+        _home_endpoint = "https://www.icloud.com"
+
+        def __init__(self):
+            self.session = _Session()
+
+    api = _Api()
+    region = pb.apply_domain_hint(api, '{"domainToUse":"iCloud.com.cn"}')
+    assert region == "cn"
+    assert api._setup_endpoint == "https://p24-setup.icloud.com.cn/setup/ws/1"
+    assert api._home_endpoint == "https://www.icloud.com.cn"
+    assert api._is_china_mainland is True
+    assert api.session.headers["Origin"] == "https://www.icloud.com.cn"
+    assert api.session.headers["Referer"] == "https://www.icloud.com.cn/"
+    assert pb._web_home_url(api) == "https://www.icloud.com.cn"
+
+
+def test_session_state_round_trip_preserves_cn_domain():
+    """落盘恢复后要连 home/Origin/Referer 一起恢复，不能退回 .com。"""
+
+    from igsync.pyicloud_backend import (
+        load_session_state,
+        restore_session_state,
+        save_session_state,
+    )
+
+    class _Session:
+        headers = {"Origin": "https://www.icloud.com", "Referer": "https://www.icloud.com/"}
+
+    class _Cfg:
+        cookie_dir = tmp_path_factory()
+
+    class _Api:
+        _setup_endpoint = "https://p24-setup.icloud.com.cn/setup/ws/1"
+        _home_endpoint = "https://www.icloud.com.cn"
+        _igsync_partition = "24"
+        _igsync_domain_hint = "cn"
+        _is_china_mainland = True
+
+        def __init__(self):
+            self.session = _Session()
+
+    cfg = _Cfg()
+    save_session_state(cfg, _Api())
+    state = load_session_state(cfg)
+    assert state["domain_hint"] == "cn"
+    assert state["home_endpoint"] == "https://www.icloud.com.cn"
+
+    fresh = _Api()
+    fresh._setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+    fresh._home_endpoint = "https://www.icloud.com"
+    restore_session_state(fresh, state)
+    assert "p24-setup.icloud.com.cn" in fresh._setup_endpoint
+    assert fresh._home_endpoint == "https://www.icloud.com.cn"
+    assert fresh.session.headers["Origin"] == "https://www.icloud.com.cn"
+

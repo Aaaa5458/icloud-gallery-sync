@@ -118,13 +118,13 @@ def create_service(config: Config, password: str | None = None):
             except connection_errors as error:
                 raise BackendError(str(error)) from error
         apply_request_timeout(service)
+        _prepare_service_session(service, config)
         return service
-    if password is None:
-        # 引擎/预览路径：我们按设计不保存密码。PyiCloudService 会在读取
-        # 密码失败时直接抛错，压根走不到「复用已保存会话」那一步，
-        # 于是预览和同步都会报 No password set。先建服务再手动 authenticate，
-        # 让它优先复用 cookie 目录里的会话。
-        kwargs["authenticate"] = False
+    # 引擎/预览路径：我们按设计不保存密码。PyiCloudService 会在读取
+    # 密码失败时直接抛错，压根走不到「复用已保存会话」那一步，
+    # 于是预览和同步都会报 No password set。先建服务再手动 authenticate，
+    # 让它优先复用 cookie 目录里的会话。
+    kwargs["authenticate"] = False
     try:
         service = PyiCloudService(password=password, **kwargs)
     except auth_errors as error:
@@ -132,9 +132,42 @@ def create_service(config: Config, password: str | None = None):
     except connection_errors as error:
         raise BackendError(str(error)) from error
     apply_request_timeout(service)
-    # 【硬性要求】accountLogin 就在下面的 authenticate() 里发出。
-    # 必须在它之前把分区/区域端点定好，并给 session 套上请求日志，
-    # 否则登录请求打到裸 setup.icloud.com 直接 421（真机日志实证）。
+    _prepare_service_session(service, config)
+    # password is None：引擎/预览路径，按设计不保存密码，优先复用 cookie 会话。
+    # 刚登录完立刻跑预览时，会话文件可能还没写稳；先重试一次再判定过期，
+    # 否则一次瞬时失败就会让用户刚登录就被退回重新登录。
+    last_error = _authenticate_with_domain_retry(service, connection_errors)
+    if last_error is not None:
+        message = str(last_error)
+        lowered = message.lower()
+        # 「No password set / Missing X-APPLE-WEBAUTH-TOKEN」是**复用没成功**，
+        # 不是会话失效：抛 AuthRequiredError 会被过期处理器当成死会话清 Cookie，
+        # 于是刚登录一点预览就掉登录。只有真正 token 失效才允许清。
+        if (
+            "no password set" in lowered
+            or "we bauth" in lowered.replace("-", "")
+            or "missing x-apple" in lowered
+            or "421" in message
+        ):
+            raise BackendError(
+                "照片库访问受限（421），可能原因：Web 会话未完整建立、"
+                "账号分区不匹配或网页访问受限。"
+                "请重试并查看日志中的 cookie 诊断。"
+            ) from last_error
+        raise AuthRequiredError(
+            f"会话已过期或不可用，请重新登录：{last_error}"
+        ) from last_error
+    return service
+
+
+def _prepare_service_session(service: Any, config: Config) -> None:
+    """在 accountLogin 之前装好请求日志、区域端点与分区状态。
+
+    accountLogin 在 authenticate() 里发出；必须在它之前把日志包装与区域/
+    分区端点定好，才能捕获并消费 Apple 的 302 domainToUse，
+    否则登录请求打到裸 setup.icloud.com 直接 421（真机日志实证）。
+    """
+
     try:
         from .pyicloud_backend import (
             apply_partition,
@@ -147,7 +180,7 @@ def create_service(config: Config, password: str | None = None):
         apply_browser_ua(service)
         region = str(getattr(config, "region", "auto") or "auto")
         enforce_region_endpoint(service, region)
-        # 优先复用落盘的分区/端点，避免退回裸 setup.icloud.com
+        # 优先复用落盘的分区/端点/domainToUse，避免退回裸 setup.icloud.com
         try:
             from .pyicloud_backend import load_session_state, restore_session_state
 
@@ -163,42 +196,48 @@ def create_service(config: Config, password: str | None = None):
                     getattr(service, "_setup_endpoint", "?"))
     except Exception as error:  # noqa: BLE001
         logger.warning("登录前分区处理失败（不阻断）：%s", error)
-    if password is None:
-        # 刚登录完立刻跑预览时，会话文件可能还没写稳；先重试一次再判定过期，
-        # 否则一次瞬时失败就会让用户刚登录就被退回重新登录。
-        last_error: Exception | None = None
-        for attempt in (1, 2):
-            try:
-                service.authenticate()
-                last_error = None
-                break
-            except connection_errors as error:
-                raise BackendError(str(error)) from error
-            except Exception as error:  # noqa: BLE001 - 含 auth_errors
-                last_error = error
-                if attempt == 1:
-                    time.sleep(1.5)
-        if last_error is not None:
-            message = str(last_error)
-            lowered = message.lower()
-            # 「No password set / Missing X-APPLE-WEBAUTH-TOKEN」是**复用没成功**，
-            # 不是会话失效：抛 AuthRequiredError 会被过期处理器当成死会话清 Cookie，
-            # 于是刚登录一点预览就掉登录。只有真正 token 失效才允许清。
-            if (
-                "no password set" in lowered
-                or "we bauth" in lowered.replace("-", "")
-                or "missing x-apple" in lowered
-                or "421" in message
-            ):
-                raise BackendError(
-                    "照片库访问受限（421），可能原因：Web 会话未完整建立、"
-                    "账号分区不匹配或网页访问受限。"
-                    "请重试并查看日志中的 cookie 诊断。"
-                ) from last_error
-            raise AuthRequiredError(
-                f"会话已过期或不可用，请重新登录：{last_error}"
-            ) from last_error
-    return service
+
+
+def _authenticate_with_domain_retry(
+    service: Any, connection_errors: tuple[type[Exception], ...]
+) -> Exception | None:
+    """执行 authenticate()；若 accountLogin 回 302 domainToUse 则切域重放一次。
+
+    Apple 对国区账号但打到 .com 主机的 accountLogin 会回 302 +
+    ``{"domainToUse":"iCloud.com.cn"}``，pyicloud 会把它当成失败。请求包装
+    器已据此修正端点与请求头，这里只需重放一次认证即可在正确域上成功。
+    返回 None 表示成功，否则返回最后一个异常（由调用方决定如何映射）。
+    """
+
+    session = getattr(service, "session", None)
+    if session is not None:
+        try:
+            session._igsync_domain_redirect = False
+        except Exception:  # noqa: BLE001
+            pass
+    last_error: Exception | None = None
+    for attempt in (1, 2):
+        try:
+            service.authenticate()
+            return None
+        except connection_errors as error:
+            raise BackendError(str(error)) from error
+        except Exception as error:  # noqa: BLE001 - 含 auth_errors
+            last_error = error
+            redirected = bool(getattr(session, "_igsync_domain_redirect", False))
+            if attempt == 1 and redirected:
+                logger.info(
+                    "accountLogin 返回 domainToUse，已切换到 %s，重试 authenticate",
+                    getattr(service, "_setup_endpoint", "?"),
+                )
+                try:
+                    session._igsync_domain_redirect = False
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(0.5)
+                continue
+            break
+    return last_error
 
 
 def _print_2fa_hint(api) -> None:

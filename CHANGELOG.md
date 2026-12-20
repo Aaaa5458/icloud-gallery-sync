@@ -2,6 +2,23 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.3.10 — 2026-12-20
+
+**核心**：修复国区账号 `accountLogin = 302 {"domainToUse":"iCloud.com.cn"}` 未被消费，
+导致扫描后一直是空闲、读不到云端照片清单的问题。
+
+- **消费 302 `domainToUse`**：`_wrap_request()` 同时覆盖正常返回与 pyicloud 抛异常
+  （响应挂在 `error.response`）两条路径，解析 `domainToUse` / `Location`，自动把
+  `_setup_endpoint`、`_home_endpoint`、`_is_china_mainland` 与 `Origin`/`Referer`
+  一起切到正确区域，并保留 `p{N}-` 分区前缀；
+- **切域后重放认证**：`_authenticate_with_domain_retry()` 在捕获 302 切域后重放一次
+  `authenticate()`，避免本次登录/预览直接失败；
+- **域与请求头同步**：`enforce_region_endpoint()` 与 `restore_session_state()` 不再只
+  改 setup 端点，同时同步 home 端点和请求头，消除「域不匹配 → 302/421」的循环；
+- **落盘持久化**：`session_state.json` 新增 `domain_hint`、`home_endpoint`、
+  `china_mainland`，覆盖安装/重启后直接命中正确域；
+- **校验**：新增 5 个回归测试，共 144 个离线测试通过，`ruff` 与版本一致性检查通过。
+
 ## 0.3.9 — 2026-12-20
 
 **核心**：修复「点预览后 iCloud 照片/视频统计仍为 0」，以及干净构建丢失同步引擎。

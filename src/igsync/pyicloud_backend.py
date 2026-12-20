@@ -130,8 +130,15 @@ def _friendly_auth_error(error: Exception) -> Exception:
 
 
 def _web_home_url(api: Any) -> str:
-    """从 setup 端点推断 web 会话域名（国区必须走 .cn）。"""
+    """确定 web 会话域名（国区必须走 .cn）。"""
 
+    home = str(getattr(api, "_home_endpoint", "") or "")
+    if "icloud.com" in home:
+        return home.rstrip("/")
+    if getattr(api, "_igsync_domain_hint", "") == "cn" or getattr(
+        api, "_is_china_mainland", False
+    ):
+        return "https://www.icloud.com.cn"
     setup = str(getattr(api, "_setup_endpoint", "") or "")
     if "icloud.com.cn" in setup:
         return "https://www.icloud.com.cn"
@@ -193,8 +200,11 @@ def save_session_state(config: Any, api: Any) -> None:
 
         state = {
             "setup_endpoint": str(getattr(api, "_setup_endpoint", "") or ""),
+            "home_endpoint": str(getattr(api, "_home_endpoint", "") or ""),
             "partition": str(getattr(api, "_igsync_partition", "") or ""),
             "region": str(getattr(config, "region", "auto") or "auto"),
+            "domain_hint": str(getattr(api, "_igsync_domain_hint", "") or ""),
+            "china_mainland": bool(getattr(api, "_is_china_mainland", False)),
             "original_endpoint": str(
                 getattr(api, "_igsync_original_endpoint", "") or ""
             ),
@@ -219,12 +229,13 @@ def load_session_state(config: Any) -> dict:
 
 
 def restore_session_state(api: Any, state: dict) -> str:
-    """把落盘的 endpoint/partition 重新应用到 api，返回最终 endpoint。"""
+    """把落盘的 endpoint/partition/区域信息重新应用到 api，返回最终 endpoint。"""
 
     if not state:
         return str(getattr(api, "_setup_endpoint", "") or "")
     endpoint = str(state.get("setup_endpoint") or "")
     partition = str(state.get("partition") or "")
+    domain_hint = str(state.get("domain_hint") or "")
     try:
         if endpoint:
             api._setup_endpoint = endpoint
@@ -232,17 +243,159 @@ def restore_session_state(api: Any, state: dict) -> str:
             api._igsync_partition = partition
         if state.get("original_endpoint"):
             api._igsync_original_endpoint = state["original_endpoint"]
+        if domain_hint in {"cn", "global"}:
+            api._igsync_domain_hint = domain_hint
+            api._is_china_mainland = domain_hint == "cn"
+        elif "china_mainland" in state:
+            api._is_china_mainland = bool(state["china_mainland"])
     except Exception:  # noqa: BLE001
         pass
+    # 同步 home 端点与 Origin/Referer：只恢复 setup 端点会导致域不匹配再次 302
+    home = str(state.get("home_endpoint") or "")
+    region = domain_hint or ("cn" if "icloud.com.cn" in endpoint else "")
+    if home:
+        try:
+            api._home_endpoint = home
+        except Exception:  # noqa: BLE001
+            pass
+    elif region in {"cn", "global"}:
+        try:
+            api._home_endpoint = (
+                "https://www.icloud.com.cn" if region == "cn"
+                else "https://www.icloud.com"
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    session = getattr(api, "session", None)
+    headers = getattr(session, "headers", None)
+    effective_home = str(getattr(api, "_home_endpoint", "") or "")
+    if headers is not None and effective_home:
+        try:
+            headers["Origin"] = effective_home
+            headers["Referer"] = f"{effective_home}/"
+        except Exception:  # noqa: BLE001
+            pass
     logging.getLogger("igsync").info(
-        "已恢复会话状态：endpoint=%s partition=%s",
-        endpoint or "-", partition or "-",
+        "已恢复会话状态：endpoint=%s partition=%s domain_hint=%s",
+        endpoint or "-", partition or "-", domain_hint or "-",
     )
     return endpoint
 
 
+def _region_of_domain(domain: str) -> str | None:
+    """把 Apple 的 domainToUse / 主机名归一成 cn / global。"""
+
+    text = (domain or "").strip().lower()
+    if not text:
+        return None
+    if "icloud.com.cn" in text or text.endswith(".cn"):
+        return "cn"
+    if "icloud.com" in text:
+        return "global"
+    return None
+
+
+def parse_domain_to_use(body: Any, location: str = "") -> str | None:
+    """从 accountLogin 的 302 响应体 / Location 里提取 domainToUse。
+
+    Apple 对国区账号但打到 .com 主机的 accountLogin 会回 302，响应体为
+    ``{"domainToUse":"iCloud.com.cn"}``（有时也放在 Location 重定向里）。
+    返回 "cn" / "global"，没有信号时返回 None。
+    """
+
+    text = body if isinstance(body, str) else ""
+    if not text and body is not None:
+        try:
+            text = json.dumps(body)
+        except Exception:  # noqa: BLE001
+            text = str(body)
+    region = None
+    if text:
+        match = re.search(
+            r'domainToUse["\']?\s*[:=]\s*["\']?([A-Za-z0-9.\-]+)',
+            text,
+            re.IGNORECASE,
+        )
+        if match:
+            region = _region_of_domain(match.group(1))
+    if region is None and location:
+        region = _region_of_domain(location)
+    return region
+
+
+def _sync_region_headers(api: Any, region: str) -> None:
+    """让 session 的 Origin / Referer 与新区域主机保持一致。
+
+    accountLogin 会校验这两个头是否与目标域匹配；只改 _setup_endpoint 而不
+    改它们，Apple 仍会回 302 domainToUse 或 421。
+    """
+
+    home = "https://www.icloud.com.cn" if region == "cn" else "https://www.icloud.com"
+    try:
+        api._home_endpoint = home
+    except Exception:  # noqa: BLE001
+        pass
+    session = getattr(api, "session", None)
+    headers = getattr(session, "headers", None)
+    if headers is not None:
+        try:
+            headers["Origin"] = home
+            headers["Referer"] = f"{home}/"
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def switch_region_domain(api: Any, region: str) -> str:
+    """按 Apple 给出的区域信号切换 setup / home 端点与请求头。
+
+    保留已有的 p{N}- 分区前缀，只替换 icloud.com(.cn) 主域；同时同步
+    ``_is_china_mainland`` 与 session 头，避免下次 accountLogin 又回 302。
+    """
+
+    current = str(getattr(api, "_setup_endpoint", "") or "")
+    if region not in {"cn", "global"} or not current:
+        return current
+    cn = "icloud.com.cn" in current
+    target = current
+    if region == "cn" and not cn:
+        target = current.replace("setup.icloud.com", "setup.icloud.com.cn")
+    elif region == "global" and cn:
+        target = current.replace("setup.icloud.com.cn", "setup.icloud.com")
+    try:
+        if target != current:
+            api._setup_endpoint = target
+        api._is_china_mainland = region == "cn"
+        api._igsync_region = region
+        api._igsync_domain_hint = region
+    except Exception:  # noqa: BLE001
+        pass
+    _sync_region_headers(api, region)
+    if target != current or region == "cn":
+        logging.getLogger("igsync").info(
+            "按 domainToUse=%s 切换区域端点：%s → %s",
+            region, current, target,
+        )
+    return target
+
+
+def apply_domain_hint(api: Any, body: Any, location: str = "") -> str | None:
+    """消费 accountLogin 302 响应里的 domainToUse，返回区域或 None。"""
+
+    region = parse_domain_to_use(body, location)
+    if region is None:
+        return None
+    switch_region_domain(api, region)
+    session = getattr(api, "session", None)
+    if session is not None:
+        try:
+            session._igsync_domain_redirect = True
+        except Exception:  # noqa: BLE001
+            pass
+    return region
+
+
 def enforce_region_endpoint(api: Any, region: str) -> str:
-    """按 region 强制 .cn / .com 端点。
+    """按 region 强制 .cn / .com 端点（连同 home 端点与 Origin/Referer）。
 
     用户显式选「中国大陆」时必须用 setup.icloud.com.cn，否则账号在国区却
     打到 .com 主机，必然 421。非国区（auto/global）保持自动分区。
@@ -252,15 +405,9 @@ def enforce_region_endpoint(api: Any, region: str) -> str:
     if not current:
         return current
     target = current
-    if region == "cn":
-        if "icloud.com.cn" not in current:
-            target = current.replace("setup.icloud.com", "setup.icloud.com.cn")
-    elif region == "global":
-        if "icloud.com.cn" in current:
-            target = target.replace("setup.icloud.com.cn", "setup.icloud.com")
-    if target != current:
+    if region in {"cn", "global"}:
+        target = switch_region_domain(api, region)
         try:
-            api._setup_endpoint = target
             api._igsync_region_enforced = True
         except Exception:  # noqa: BLE001
             pass
