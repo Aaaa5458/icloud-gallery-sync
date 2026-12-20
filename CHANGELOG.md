@@ -2,6 +2,46 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.3.5 — 2026-12-20
+
+2FA 已通过但仍 421。**根因是分区切换时序太晚**。
+
+### 根因：accountLogin 在分区切换之前就发出去了
+
+真机日志是铁证：
+```
+https://setup.icloud.com/setup/ws/1/accountLogin     ← 没有 pXX- 前缀
+Saved session/cookies 后 job plan 421
+```
+
+分区探测/切换虽然实现了，但跑在 `connect()`（**登录之后**）。
+而 `accountLogin` 是 **`trust_session()` 里**发的 —— 2FA 一通过就发，
+**远早于** `connect()`。所以登录请求早就打到错误主机并 421 了。
+
+### 修复：分区切换必须在 accountLogin 之前
+
+1. **`_ensure_partition()`** 现在在 `login()` 里、以及
+   **`verify_2fa()` 里 `trust_session()` 之前**调用 —— 保证端点在
+   accountLogin 发出前就已正确；
+2. **每步请求日志**：方法、**完整 URL**、HTTP 状态码、
+   `x-apple-user-partition` 响应头（**不记 cookie/token 值**）——
+   正是靠它发现那条无 pXX- 前缀的 accountLogin；
+3. **region 强制**：选「中国大陆」强制 `setup.icloud.com.cn`，
+   global 去掉 `.cn`，auto 交给分区探测 —— 国区账号打 .com 主机同样 421；
+4. **`cookie_jar_report()`**：打印 cookie **键名与域**（不打印值），
+   确认票能否发到 `pXX-ckdatabasews.icloud.com` / setup 端点；
+5. **诊断字段**：`setup_endpoint`、`partition`、`web_tickets`、
+   `web_session_codes`、`shard_tried`、`trusted_session`、**`region`**、
+   **`cookie_jar`** 全部进「复制诊断信息」；
+6. **421 时诊断摘要写进「上次结果」**：`setup=… partition=… region=… 已获票据=…`，
+   不用再翻日志。
+
+### 校验
+
+- **128 个离线测试通过**（+5），`ruff` 全过；
+- 新增测试：三种 region 的端点强制、cookie 报告不含值、
+  分区处理先于业务请求。
+
 ## 0.3.4 — 2026-12-20
 
 真机 2FA 验证码反复报错 + 倒计时位置。
