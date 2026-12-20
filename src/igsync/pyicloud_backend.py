@@ -26,6 +26,45 @@ _ROLE_KEYS = {
 
 _PHOTO_CACHE_SIZE = 256
 
+#: 资源扩展名 / UTI 分类：覆盖 pyicloud 白名单外的 GIF 动图、DNG(ProRAW)、
+#: AVIF、WebP、TIFF 等，避免它们被 pyicloud 的 item_type 回落判成视频。
+_IMAGE_EXTENSIONS = (
+    ".heic", ".heif", ".hif", ".jpg", ".jpeg", ".png", ".gif", ".tif", ".tiff",
+    ".webp", ".bmp", ".avif", ".dng", ".raw", ".cr2", ".cr3", ".crw", ".nef",
+    ".nrw", ".orf", ".pef", ".raf", ".rw2", ".arw", ".sr2", ".srf",
+)
+_VIDEO_EXTENSIONS = (
+    ".mov", ".mp4", ".m4v", ".avi", ".mkv", ".webm", ".3gp", ".3g2", ".mts", ".m2ts",
+)
+_IMAGE_UTI_TOKENS = (
+    "image", "jpeg", "jpg", "png", "gif", "heic", "heif", "tiff", "webp",
+    "bmp", "avif", "raw", "dng",
+)
+_VIDEO_UTI_TOKENS = (
+    "movie", "video", "quicktime", "mpeg", "mp4", "m4v", "webm", "3gpp",
+    "msvideo",
+)
+
+
+def _kind_from_extension(name: Any) -> str | None:
+    lowered = str(name or "").strip().lower()
+    if lowered.endswith(_VIDEO_EXTENSIONS):
+        return "video"
+    if lowered.endswith(_IMAGE_EXTENSIONS):
+        return "image"
+    return None
+
+
+def _kind_from_uti(uti: Any) -> str | None:
+    text = str(uti or "").strip().lower()
+    if not text:
+        return None
+    if any(token in text for token in _VIDEO_UTI_TOKENS):
+        return "video"
+    if any(token in text for token in _IMAGE_UTI_TOKENS):
+        return "image"
+    return None
+
 
 def _auth_and_connection_errors():
     import pyicloud.exceptions as exc
@@ -1120,20 +1159,32 @@ class PyiCloudBackend:
 
     @staticmethod
     def _media_type_of(photo: Any) -> str:
-        """判定资产是照片还是视频，兼容 UTI / 文件名等 item_type 缺失的情况。
+        """判定资产是照片还是视频，优先看原始资源的真实 UTI / 文件名。
 
-        状态库的「照片 N · 视频 N」统计完全依赖这里的 media_type：若
-        item_type 缺失或返回原始 UTI 而没被识别，视频会被算成照片，
-        导致统计分列失真。
+        状态库的「照片 N · 视频 N」统计完全依赖这里的 media_type。
+        pyicloud 的 ``PhotoAsset.item_type`` 只认一张固定 UTI 白名单，认不出
+        的（GIF / 动图 ``com.compuserve.gif``、DNG/ProRAW、AVIF、TIFF 等）
+        会一律回落成 ``movie``，之前照单全收就把动图算成了视频。这里改为：
+        先看 ``original`` 资源的文件类型与扩展名，再参考 item_type。
         """
 
         item_type = str(getattr(photo, "item_type", "") or "").strip().lower()
-        if item_type in {"movie", "video"}:
-            return "video"
         if item_type in {"image", "photo"}:
             return "image"
-        filename = str(getattr(photo, "filename", "") or "").lower()
-        if filename.endswith((".mov", ".mp4", ".m4v", ".avi", ".webm")):
+
+        resources = getattr(photo, "resources", None) or {}
+        original = resources.get("original") if hasattr(resources, "get") else None
+        if original is not None:
+            kind = _kind_from_uti(getattr(original, "type", None))
+            if kind is None:
+                kind = _kind_from_extension(getattr(original, "filename", ""))
+            if kind:
+                return kind
+
+        kind = _kind_from_extension(getattr(photo, "filename", ""))
+        if kind:
+            return kind
+        if item_type in {"movie", "video"}:
             return "video"
         raw_record = str(getattr(photo, "_master_record", "") or "").lower()
         if "quicktime" in raw_record or "mpeg-4" in raw_record or "m4v" in raw_record:

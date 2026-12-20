@@ -540,3 +540,35 @@ def test_2fa_submit_exception_logs_reason(tmp_path, monkeypatch, caplog):
             pass
     messages = [r.getMessage() for r in caplog.records]
     assert any("bridge step 2" in m and "401" in m for m in messages), messages
+
+
+def test_login_error_text_never_empty_and_keeps_actionable_reason():
+    """空异常不能显示成「登录失败：」，-900007 要完整可读。"""
+
+    empty = webui._login_error_text("")
+    assert "没有返回具体原因" in empty
+    assert empty != "登录失败："
+
+    limited = webui._login_error_text("PyiCloudAPIResponseException: (400): -900007")
+    assert "-900007" in limited and "区域" in limited and "登录失败" in limited
+
+    generic = webui._login_error_text("Connection reset by peer")
+    assert generic == "登录失败：Connection reset by peer"
+
+
+def test_login_empty_exception_shows_fallback(tmp_path, monkeypatch):
+    api = _FakeApi()
+    app = _app_for(tmp_path, monkeypatch, api)
+
+    def boom(cfg, password=None):
+        raise RuntimeError("")
+
+    monkeypatch.setattr(webui, "create_service", boom)
+    try:
+        app.login("new@example.com", "password", "global")
+        raise AssertionError("should fail")
+    except webui.WebError as error:
+        text = str(error)
+    assert text.startswith("登录失败：")
+    assert len(text) > len("登录失败："), "红框不能只剩一个空标题"
+    assert "没有返回具体原因" in text

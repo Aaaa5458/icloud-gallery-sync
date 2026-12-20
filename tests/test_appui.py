@@ -373,3 +373,27 @@ def test_settings_page_has_custom_days_and_autosave():
     assert "修改任意设置会自动保存" in page
     assert "recent_days: recentDays" in page
     assert "scheduleAutoSave" in page
+
+
+def test_login_error_red_box_shows_full_message():
+    """登录错误红框不能再按第一个冒号截断，把真正原因藏进详情。"""
+
+    from igsync.appui import APP_PAGE
+
+    page = APP_PAGE
+    assert 'const cut = text.indexOf("：")' not in page
+    assert "红框直接显示完整错误" in page
+    assert "el.textContent = text;" in page
+    assert "detail.hidden = true;" in page
+
+
+def test_log_panel_scrolls_to_latest_when_opened():
+    """切到「日志」页自动滚到最新，哪怕日志是在隐藏标签页时追加的。"""
+
+    from igsync.appui import APP_PAGE
+
+    page = APP_PAGE
+    assert "function scrollLogsToLatest()" in page
+    assert 'if (wanted === "view-logs")' in page
+    assert "scrollLogsToLatest" in page
+    assert "requestAnimationFrame(scrollLogsToLatest)" in page

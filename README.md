@@ -18,8 +18,15 @@
 
 ## 当前状态
 
-0.3.15：
+0.3.16：
 
+- **动图/GIF 不再误算成视频（0.3.16）**：媒体类型优先看原始资源的真实 UTI 与扩展名，
+  `com.compuserve.gif`（动图）、DNG（ProRAW）、AVIF、WebP、TIFF 等 pyicloud 白名单外
+  的格式不再回落成 `movie` 被计入视频；实况照片仍算照片，真正的视频仍算视频；
+- **日志打开即显示最新（0.3.16）**：切到「日志」标签会自动滚到最新一行，不再停留在
+  打开页面时缓存的旧日志位置；查看历史时不会被轮询强制拉回；
+- **登录失败原因完整显示（0.3.16）**：不再按第一个冒号截断错误文本（之前红框只剩
+  「登录失败：」）；-900007 限流与空异常都有明确中文说明；
 - **验证码提交 401 修复（0.3.15）**：登录 2FA 挑战建立后切到 `.cn` 时，固定 idmsa 认证头
   （`Origin`、`X-Apple-OAuth-Redirect-URI`、`scnt`、`X-Apple-ID-Session-Id` 等），
   不再因国区切域导致 `bridge/step` 与 `securitycode` 返回 401、验证码提交失败；
@@ -151,7 +158,7 @@ igsync init --apple-id you@example.com --region cn
 ```
 
 也可以从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud_gallery_sync-0.3.15-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
+`icloud_gallery_sync-0.3.16-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
 得到的命令都是 `igsync`。
 
 `region` 可选 `auto` / `cn` / `global`。中国大陆账号请显式使用 `cn`。`auto` 只是沿用
@@ -210,7 +217,7 @@ igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
 ### 方式一：直接安装 App（推荐）
 
 从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud-gallery-sync-v0.3.15-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
+`icloud-gallery-sync-v0.3.16-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
 首次启动会引导你授权：
 
 - **所有文件访问**：读写手机相册目录（`/sdcard/DCIM`、`/sdcard/Pictures`）；

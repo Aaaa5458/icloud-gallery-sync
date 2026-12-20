@@ -1570,18 +1570,13 @@ const msg = (text, kind) => {
   const other = inSheet ? $("message") : $("login-msg");
   other.textContent = "";
   other.className = "";
-  // 摘要与原始异常分开：红框里只留能照做的中文
+  // 红框直接显示完整错误：以前按第一个「：」截断会把「登录失败：Apple 拒绝了…」
+  // 只剩「登录失败：」，真正可照做的原因全被藏进「查看详情」里。
   const detail = $("login-err-detail");
   if (inSheet && kind === "error" && text) {
-    const cut = text.indexOf("：");
-    $("login-msg").textContent = cut > 0 ? text.slice(0, cut + 1) : text;
-    if (text.length > $("login-msg").textContent.length) {
-      $("login-err-raw").textContent = text;
-      detail.hidden = false;
-    } else {
-      detail.hidden = true;
-    }
+    el.textContent = text;
     el.className = kind || "";
+    detail.hidden = true;
     return;
   }
   detail.hidden = true;
@@ -2066,6 +2061,15 @@ function appendLogs(items) {
   if (atEnd) box.scrollTop = box.scrollHeight;
 }
 
+// 直接把日志滚到最新一行。页面在隐藏标签页时追加日志，scrollTop 赋值会被
+// 浏览器忽略，所以切到「日志」页时还要补滚一次（下一帧 + 稍后各一次）。
+function scrollLogsToLatest() {
+  const box = $("log-box");
+  if (!box || box.classList.contains("empty-log")) return;
+  box.scrollTop = box.scrollHeight;
+  requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+}
+
 // 脱敏：邮箱、密码/令牌/Cookie、用户名、IP
 function redactLine(s) {
   return String(s)
@@ -2310,6 +2314,10 @@ document.querySelectorAll(".tab").forEach((tab) => {
       view.hidden = view.id !== wanted;
     });
     window.scrollTo({top: 0});
+    if (wanted === "view-logs") {
+      requestAnimationFrame(scrollLogsToLatest);
+      setTimeout(scrollLogsToLatest, 80);
+    }
   });
 });
 

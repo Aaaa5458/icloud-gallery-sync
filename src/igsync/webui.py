@@ -89,18 +89,23 @@ def drop_stale_untrusted_session(cookie_dir: str) -> int:
 
 #: Apple 拒绝 SRP 发起（-900007）时的可读解释与冷却时长。
 _SRP_REJECTED_HINT = (
-    "Apple 拒绝了本次登录（-900007）：可能是账号区域不匹配、"
-    "短时间内重试过于频繁，或 Apple 临时限制。请确认区域选择正确，"
-    "并稍等片刻再试。"
+    "Apple 暂时拒绝了这次登录（-900007）。常见原因是账号区域选择不匹配，"
+    "或短时间内重试过于频繁；国区账号请显式选择「中国大陆」，"
+    "并等 1 分钟左右再试。"
 )
 _SRP_COOLDOWN_SECONDS = 60.0
 
 
 def _login_error_text(message: str) -> str:
-    """把底层异常翻成能照做的中文，原始细节留给日志。"""
+    """把底层异常翻成能照做的中文，原始细节留给日志。
 
-    lowered = (message or "").lower()
-    if "-900007" in message or "srp" in lowered:
+    页面红框现在完整显示这里的文本；底层异常可能没有 message，必须兜底，
+    不能再拼出「登录失败：」这种空提示。
+    """
+
+    raw = (message or "").strip()
+    lowered = raw.lower()
+    if "-900007" in raw or "srp" in lowered:
         return f"登录失败：{_SRP_REJECTED_HINT}"
     if "region" in lowered or "china" in lowered or "icloud.com.cn" in lowered:
         return (
@@ -109,7 +114,14 @@ def _login_error_text(message: str) -> str:
         )
     if "password" in lowered or "credential" in lowered:
         return "登录失败：Apple ID 或密码不正确，请检查后重试。"
-    return f"登录失败：{message}"
+    if not raw:
+        return (
+            "登录失败：Apple 没有返回具体原因，可能是网络波动或临时限流，"
+            "请稍后重试；详细诊断已写入日志。"
+        )
+    if raw.startswith("登录"):
+        return raw
+    return f"登录失败：{raw}"
 
 
 #: 按投递方式给出的默认提示，避免页面留白。

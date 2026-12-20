@@ -15,6 +15,7 @@ class _Resource:
     url: str | None
     size: int
     checksum: str | None
+    type: str | None = None
 
 
 @dataclass
@@ -1167,6 +1168,8 @@ def test_list_assets_falls_back_to_recent_when_all_album_empty():
     recent_photo = _Photo(asset_id="CPLAsset-recent")
     recent_photo.filename = "IMG_0002.MOV"
     recent_photo.item_type = "movie"
+    recent_photo.resources["original"].filename = "IMG_0002.MOV"
+    recent_photo.resources["original"].type = "com.apple.quicktime-movie"
 
     class _Library:
         def recently_added(self):
@@ -1196,12 +1199,71 @@ def test_media_type_detection_handles_missing_item_type():
 
     movie = _Photo()
     movie.item_type = "movie"
+    movie.filename = "IMG_0001.MOV"
+    movie.resources["original"].filename = "IMG_0001.MOV"
+    movie.resources["original"].type = "com.apple.quicktime-movie"
     assert backend._media_type_of(movie) == "video"
 
     unknown = _Photo()
     unknown.item_type = ""
     unknown.filename = "IMG_1234.MOV"
+    unknown.resources["original"].filename = "IMG_1234.MOV"
     assert backend._media_type_of(unknown) == "video"
+
+
+def test_media_type_detection_counts_animated_gif_and_raw_as_photos():
+    """动图 GIF / ProRAW(DNG) / AVIF 不能被 pyicloud 的 movie 回落算成视频。"""
+
+    backend = _backend(_Photos([]))
+
+    # pyicloud 的 ITEM_TYPES 不认 com.compuserve.gif，item_type 会回落成 movie
+    gif = _Photo()
+    gif.item_type = "movie"
+    gif.filename = "IMG_0002.GIF"
+    gif.resources["original"] = _Resource(
+        "original", "IMG_0002.GIF", "https://example/gif", 9, "fpg",
+        "com.compuserve.gif",
+    )
+    assert backend._media_type_of(gif) == "image"
+
+    # 只有扩展名可用（资源 type 缺失）时也要认出来
+    gif_only_ext = _Photo()
+    gif_only_ext.item_type = "movie"
+    gif_only_ext.filename = "IMG_0003.gif"
+    gif_only_ext.resources["original"].filename = "IMG_0003.gif"
+    assert backend._media_type_of(gif_only_ext) == "image"
+
+    dng = _Photo()
+    dng.item_type = "movie"
+    dng.filename = "IMG_0004.DNG"
+    dng.resources["original"] = _Resource(
+        "original", "IMG_0004.DNG", "https://example/dng", 12, "fpd",
+        "com.adobe.dng-raw-image",
+    )
+    assert backend._media_type_of(dng) == "image"
+
+    avif = _Photo()
+    avif.item_type = "movie"
+    avif.filename = "IMG_0005.AVIF"
+    avif.resources["original"] = _Resource(
+        "original", "IMG_0005.AVIF", "https://example/avif", 12, "fpa",
+        "public.avif",
+    )
+    assert backend._media_type_of(avif) == "image"
+
+    # 真正的视频仍然算视频
+    video = _Photo()
+    video.item_type = "movie"
+    video.filename = "IMG_0006.MP4"
+    video.resources["original"] = _Resource(
+        "original", "IMG_0006.MP4", "https://example/mp4", 12, "fpv",
+        "public.mpeg-4",
+    )
+    assert backend._media_type_of(video) == "video"
+
+    # 实况照片：原始资源是 HEIC，视频附属资源存在也算照片
+    live = _Photo(live=True)
+    assert backend._media_type_of(live) == "image"
 
 
 def test_parse_domain_to_use_from_302_body_and_location():
