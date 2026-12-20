@@ -977,7 +977,12 @@ button.block { width:100%; }
   background:#101012; border:1px solid var(--line); border-radius:var(--r-ctl);
   color:#c9c9cf;
   font:var(--fs-cap)/1.7 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-  white-space:pre-wrap; word-break:break-word; overflow-wrap:anywhere; }
+  /* 块级纵向 + 允许长路径换行，但每条日志占独立整行，绝不竖排/多列 */
+  white-space:pre-wrap; overflow-wrap:anywhere; word-break:normal;
+  text-align:left; line-break:anywhere; }
+/* 每条日志独立成块：inline span 会让多条日志混流，长路径一断行就挤成竖排 */
+#log-box > span, #log-box > div { display:block; min-width:0;
+  max-width:100%; white-space:pre-wrap; overflow-wrap:anywhere; }
 #log-box .INFO { color:#9a9aa2; }
 #log-box .WARN { color:#fbbf24; }
 #log-box .ERROR { color:#f87171; font-weight:600; }
@@ -1817,7 +1822,9 @@ function appendLogs(items) {
     const m = /\b(INFO|WARN|WARNING|ERROR|DEBUG|CRITICAL|NOTICE)\b/.exec(text);
     const span = document.createElement("span");
     if (m) span.className = (m[1] === "WARNING" || m[1] === "NOTICE") ? "WARN" : m[1];
-    span.textContent = text + "\n";
+    // display:block 保证每条日志占整行，长路径断行也不与相邻条目串列
+    span.style.display = "block";
+    span.textContent = text;
     box.appendChild(span);
     logRaw.push(text);
   }
