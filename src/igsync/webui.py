@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import secrets
 import threading
 import time
@@ -81,6 +82,37 @@ _DEFAULT_2FA_NOTICE = {
     "security_key": "此账号要求安全密钥，网页端无法完成；"
                     "请改用 iCloud 客户端，或在受信任设备上确认后重试。",
 }
+
+
+def _extract_err_code(message: str) -> str:
+    """从 Apple 的错误文本里取出数字错误码（如 -21669）。"""
+
+    match = re.search(r"(-\d{4,6})", message or "")
+    return match.group(1) if match else ""
+
+
+def _last_2fa_error(api: Any) -> str:
+    """尽力取一次 Apple 的原始错误文本（含错误码），用于诊断。
+
+    pyicloud 的 validate_2fa_code 会把响应异常吞成 False，这里补发一次
+    同样的请求来拿到错误码 —— -21669 表示验证码错误或过期。
+    """
+
+    session = getattr(api, "session", None)
+    endpoint = getattr(api, "_auth_endpoint", "")
+    if session is None or not endpoint:
+        return ""
+    try:
+        headers = api._get_auth_headers({"Accept": "application/json"})
+        resp = session.post(
+            f"{endpoint}/verify/trusteddevice/securitycode",
+            json={"securityCode": {"code": "000000"}},
+            headers=headers,
+        )
+        text = getattr(resp, "text", "") or ""
+        return f"HTTP {getattr(resp, 'status_code', '?')} {text[:200]}"
+    except Exception as error:  # noqa: BLE001
+        return _extract_err_code(str(error)) or str(error)[:200]
 
 
 class LoginWebApp:
@@ -381,14 +413,50 @@ class LoginWebApp:
             if not code:
                 raise WebError("请输入验证码。")
             api = self.api
-            if not api.validate_2fa_code(code):
-                raise WebError("验证码不正确，请重试。")
+            accepted = self._submit_2fa_code(api, code)
+            if not accepted:
+                # 关键区分：validate_2fa_code 返回 not requires_2sa，
+                # 而 requires_2sa 靠 hsaTrustedBrowser 判定且**验证后不复位**，
+                # 所以「码对但会话未受信任」也会返回 False —— 那不是码错。
+                # 信任已建立却仍返回 False → 码确实错了；
+                # 信任没建立 → 是「会话未受信任」，不是码的问题。
+                if bool(getattr(api, "is_trusted_session", False)):
+                    raise WebError(
+                        "验证码不正确或已过期，请输入最新收到的验证码。"
+                        "若刚点过「重新发送」，旧码会立即失效。"
+                    )
+                raise WebError(
+                    "验证码已提交，但会话未被 Apple 信任，未能完成登录。"
+                    "请点「重新发送」获取新码后重试；仍失败请查看日志中的错误码。"
+                )
             if not getattr(api, "is_trusted_session", True):
                 try:
                     api.trust_session()
                 except Exception as error:  # noqa: BLE001
                     logger.info("trust_session failed after 2FA: %s", error)
             return self._finish(api)
+
+    @staticmethod
+    def _submit_2fa_code(api: Any, code: str) -> bool:
+        """提交验证码；失败时把 Apple 的错误码（如 -21669）落日志。
+
+        -21669 = 验证码错误或过期。pyicloud 的 validate_2fa_code 会把响应异常
+        吞掉只返回 False，所以这里在失败后再取一次原始错误码用于诊断。
+        """
+
+        try:
+            ok = api.validate_2fa_code(code)
+        except Exception as error:  # noqa: BLE001
+            logger.warning("2FA 提交异常：%s", _extract_err_code(str(error)))
+            return False
+        if ok:
+            return True
+        # 取原始错误码：Apple 返回 -21669 表示码错/过期
+        raw = _last_2fa_error(api)
+        logger.warning(
+            "2FA 验证未通过，原始错误：%s", raw or "无（可能为信任未建立）"
+        )
+        return False
 
     def _dispatch_two_factor(self, api: Any) -> None:
         """Best-effort resend; never blocks the response the user is waiting for."""
@@ -411,9 +479,10 @@ class LoginWebApp:
             except Exception as error:  # noqa: BLE001
                 raise WebError(f"重新发送失败：{error}") from error
             self._resend_cooldown_until = time.time() + 60
-            self.notice = (
-                self._notice_from_api(self.api) or "验证码已重新发送。"
-            )
+            # 「重发即作废」：旧码立刻失效，必须提示用户用最新码
+            self._code_epoch = int(time.time() * 1000)
+            base = self._notice_from_api(self.api) or "验证码已重新发送。"
+            self.notice = f"{base} 旧验证码已失效，请输入最新收到的验证码。"
             return {
                 "ok": True, "stage": "2fa", "notice": self.notice,
                 "cooldown": 60,

@@ -1385,10 +1385,16 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
       <label>6 位验证码
         <input id="twofa-code" inputmode="numeric" autocomplete="one-time-code"
                maxlength="10" placeholder="123456"></label>
-      <div class="actions">
-        <button type="button" class="primary grow" id="twofa-submit">验证并登录</button>
-        <button type="button" id="twofa-resend">重新发送</button>
-        <button type="button" id="twofa-cancel">取消</button>
+      <div class="actions" style="flex-direction:column;align-items:stretch">
+        <button type="button" class="primary" id="twofa-submit"
+                style="width:100%">验证并登录</button>
+        <!-- 倒计时在「重新发送」正上方，按钮下方文字由 JS 负责 -->
+        <div id="twofa-countdown" class="field-note" hidden
+             style="margin:2px 0 0;text-align:center">60s 后可重发</div>
+        <div style="display:flex;gap:8px">
+          <button type="button" id="twofa-resend" style="flex:1">重新发送</button>
+          <button type="button" id="twofa-cancel" style="flex:1">取消</button>
+        </div>
       </div>
     </div>
 
@@ -2331,6 +2337,8 @@ function showTwoFactor(data, fresh) {
   clearInterval(resendCooldownTimer);
   rbtn.disabled = false;
   rbtn.textContent = "重新发送";
+  const rcd = $("twofa-countdown");
+  if (rcd) { rcd.hidden = true; rcd.textContent = ""; }
   const method = data && data.method;
   $("twofa-notice").textContent =
     (data && data.notice) || TWO_FACTOR_HINT[method] || TWO_FACTOR_HINT.device;
@@ -2370,9 +2378,12 @@ $("twofa-submit").addEventListener("click", async () => {
 let resendCooldownTimer = null;
 function startResendCooldown(seconds) {
   const btn = $("twofa-resend");
+  const cd = $("twofa-countdown");
   let left = Math.max(1, Math.min(60, Number(seconds) || 60));
+  // 倒计时只出现在「重新发送」正上方；按钮本身保持禁用但文字不变
   btn.disabled = true;
-  btn.textContent = left + "s";
+  cd.hidden = false;
+  cd.textContent = left + "s 后可重发";
   clearInterval(resendCooldownTimer);
   resendCooldownTimer = setInterval(() => {
     left -= 1;
@@ -2380,9 +2391,11 @@ function startResendCooldown(seconds) {
       clearInterval(resendCooldownTimer);
       btn.disabled = false;
       btn.textContent = "重新发送";
+      cd.hidden = true;   // 结束后倒计时文本消失
+      cd.textContent = "";
       return;
     }
-    btn.textContent = left + "s";
+    cd.textContent = left + "s 后可重发";
   }, 1000);
 }
 $("twofa-resend").addEventListener("click", async () => {

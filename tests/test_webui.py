@@ -273,3 +273,84 @@ def test_resend_cooldown_resets_on_cancel(tmp_path, monkeypatch):
     assert app._resend_cooldown_until > 0
     app.cancel()
     assert app._resend_cooldown_until == 0.0
+
+
+def test_2fa_trust_not_established_is_not_reported_as_wrong_code(tmp_path, monkeypatch):
+    """P0：码对但会话未受信任，不能误报「验证码不正确」。"""
+
+    class _Api(_FakeApi):
+        def validate_2fa_code(self, code):
+            # 码对，但 pyicloud 返回 not requires_2sa，信任未建立 → False
+            self.validated.append(code)
+            return False
+
+        is_trusted_session = False
+
+    api = _Api()
+    app = _app_for(tmp_path, monkeypatch, api)
+    app.login("new@example.com", "password", "global")
+    try:
+        app.verify_2fa("123456")
+        raise AssertionError("应报信任问题")
+    except webui.WebError as error:
+        msg = str(error)
+        assert "验证码不正确" not in msg, f"不能误报码错：{msg}"
+        assert "信任" in msg or "重新发送" in msg
+
+
+def test_2fa_wrong_code_still_reported(tmp_path, monkeypatch):
+    """码确实错时仍要报「验证码不正确」。"""
+
+    class _Api(_FakeApi):
+        def validate_2fa_code(self, code):
+            self.validated.append(code)
+            return False
+
+        def __init__(self):
+            super().__init__()
+            self.is_trusted_session = True   # 已信任 → 码就是错的
+
+    api = _Api()
+    app = _app_for(tmp_path, monkeypatch, api)
+    app.login("new@example.com", "password", "global")
+    try:
+        app.verify_2fa("999999")
+        raise AssertionError("应报码错")
+    except webui.WebError as error:
+        assert "验证码不正确" in str(error)
+
+
+def test_resend_marks_previous_code_stale(tmp_path, monkeypatch):
+    """「重发即作废」：提示用户旧码已失效。"""
+
+    api = _FakeApi()
+    app = _app_for(tmp_path, monkeypatch, api)
+    app.login("new@example.com", "password", "global")
+    result = app.resend_2fa()
+    assert "旧验证码已失效" in (result.get("notice") or ""), result
+    assert "最新" in (result.get("notice") or "")
+
+
+def test_wrong_code_error_code_logged(tmp_path, monkeypatch, caplog):
+    """Apple 的错误码（如 -21669）要落日志便于判断码错还是接口错。"""
+
+    import logging as _logging
+
+    class _Api(_FakeApi):
+        def validate_2fa_code(self, code):
+            return False
+
+        def __init__(self):
+            super().__init__()
+            self.is_trusted_session = True
+
+    api = _Api()
+    app = _app_for(tmp_path, monkeypatch, api)
+    app.login("new@example.com", "password", "global")
+    with caplog.at_level(_logging.WARNING, logger="igsync"):
+        try:
+            app.verify_2fa("000000")
+        except webui.WebError:
+            pass
+    assert any("2FA" in r.message or "原始错误" in r.message for r in caplog.records), \
+        [r.message for r in caplog.records]
