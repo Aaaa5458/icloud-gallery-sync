@@ -187,6 +187,10 @@ class SyncController:
     # ---- worker -------------------------------------------------------
     def _run(self, kind: str) -> None:
         state = None
+        # 先放行日志级别再打日志：否则 job started 发在 setLevel 之前，
+        # 会按 root 的 WARNING 被吞掉（真机「一条日志都没有」的直接原因）。
+        logging.getLogger("igsync").setLevel(logging.INFO)
+        logging.getLogger("igsync.appui").setLevel(logging.INFO)
         logger.info("%s job started", kind)
         try:
             config = load_config(self.config_path)
@@ -197,7 +201,11 @@ class SyncController:
             with ProcessLock(Path(config.state_dir) / "sync.lock"):
                 state = State(config.state_db_path)
                 backend = self._backend_factory(config)
-                logger.info("%s job: 正在连接 iCloud…", kind)
+                logger.info(
+                    "%s job: 正在连接 iCloud…（复用登录会话=%s）",
+                    kind,
+                    getattr(backend, "_api", None) is not None,
+                )
                 connect = getattr(backend, "connect", None)
                 if callable(connect):
                     connect()

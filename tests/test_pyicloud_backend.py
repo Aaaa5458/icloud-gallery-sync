@@ -1038,3 +1038,70 @@ def test_cookie_jar_report_lists_names_and_domains_not_values():
     assert "X-APPLE-WEBAUTH-TOKEN" in report["names"]
     assert ".icloud.com" in report["domains"]
     assert "SECRET" not in str(report)
+
+
+def test_logged_in_session_never_relogins(tmp_path, monkeypatch):
+    """清单5：已登录会话下点预览，绝不能重新 accountLogin。"""
+
+    from igsync import pyicloud_backend as pb
+
+    account_logins = []
+
+    class _Photos:
+        def sync_cursor(self):
+            return "cursor"
+
+    class _Jar:
+        def get(self, name):
+            return "t" if name == "X-APPLE-WEBAUTH-TOKEN" else None
+
+    class _Session:
+        def __init__(self):
+            self.cookies = _Jar()
+
+        def post(self, url, **kw):
+            if "accountLogin" in str(url):
+                account_logins.append(str(url))
+            class _R:
+                status_code = 200
+                headers = {}
+                text = ""
+            return _R()
+
+    class _Api:
+        requires_2fa = False
+        requires_2sa = False
+        photos = _Photos()
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+
+        def __init__(self):
+            self.session = _Session()
+
+    api = _Api()
+
+    def boom(*a, **kw):
+        raise AssertionError("已登录会话不得重新协商/新建 service")
+
+    monkeypatch.setattr(pb, "create_service", boom)
+
+    backend = pb.PyiCloudBackend(_stale_flag_config(tmp_path), api=api)
+    backend.connect()   # 不该抛，也不该 accountLogin
+    assert backend.photos is not None
+    assert account_logins == [], f"已登录却重新 accountLogin：{account_logins}"
+
+
+def test_account_login_uses_partition_host():
+    """清单2：accountLogin 必须打到分区/区域主机，不能是裸 setup.icloud.com。"""
+
+    from igsync import pyicloud_backend as pb
+
+    class _Api:
+        _setup_endpoint = "https://setup.icloud.com/setup/ws/1"
+
+    api = _Api()
+    pb.apply_partition(api, "24")
+    assert "p24-setup" in api._setup_endpoint, api._setup_endpoint
+
+    api2 = _Api()
+    pb.enforce_region_endpoint(api2, "cn")
+    assert "icloud.com.cn" in api2._setup_endpoint, api2._setup_endpoint

@@ -536,7 +536,16 @@ class PyiCloudBackend:
         # 对它再判一次会把可用会话误判成「需要二次验证」，于是刚登录就掉。
         provided = api is not None
         if api is None:
+            # 未复用登录会话才新建；正常已登录时不应走到这里，
+            # 否则 authenticate() 会重新 accountLogin 并可能 421。
+            logging.getLogger("igsync").warning(
+                "未复用登录会话，正在新建 service（可能重新 accountLogin）"
+            )
             api = create_service(self.config, password=None)
+        else:
+            logging.getLogger("igsync").info(
+                "复用登录会话，跳过 accountLogin"
+            )
         # 【最高优先级】账号分区：从 validate 响应头读 x-apple-user-partition，
         # 把 setup 端点修正到 p{N}-setup 主机。路由错服务器就是 421 的头号原因，
         # 必须在任何补全/盲试之前先纠对路由。

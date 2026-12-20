@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 from .auth import create_service
 from .config import Config, save_config
 from .errors import AuthRequiredError, BackendError, SyncError
+from .security import redact
 from .state import State
 
 logger = logging.getLogger(__name__)
@@ -151,10 +152,18 @@ def _wrap_request(session: Any, name: str, original: Any) -> None:
             if str(key).lower() == "x-apple-user-partition":
                 partition = str(value)
                 break
+        status = getattr(resp, "status_code", "?")
         logger.info(
             "→ %s %s = %s partition=%s",
-            method, url, getattr(resp, "status_code", "?"), partition or "-",
+            method, url, status, partition or "-",
         )
+        # accountLogin 是 421 的高发点：把响应体（脱敏）也落日志
+        if "accountLogin" in str(url) or status not in (200, "200", "?"):
+            try:
+                body = redact((getattr(resp, "text", "") or "")[:300])
+            except Exception:  # noqa: BLE001
+                body = "(不可读)"
+            logger.info("   └ 响应体：%s", body)
         return resp
 
     try:

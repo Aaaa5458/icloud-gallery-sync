@@ -52,6 +52,16 @@ def android_media_scanner_factory(config):
 def start(context=None):
     """Start the dashboard server once; return the URL to open in WebView."""
 
+    # 启动必打：证明真机跑的是这次构建的代码（而非旧缓存/旧 pyc）
+    try:
+        from igsync import __version__ as _v
+        import igsync as _ig
+        logger.info(
+            "VERSION=%s ENGINE_PATH=%s", _v, getattr(_ig, "__file__", "?")
+        )
+    except Exception:  # noqa: BLE001
+        logger.info("VERSION=unknown (igsync 未加载)")
+
     global _server, _context
     with _lock:
         if context is not None:
