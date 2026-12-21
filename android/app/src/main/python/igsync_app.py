@@ -45,6 +45,42 @@ def android_media_scanner_factory(config):
     return scan
 
 
+def refresh_gallery_manifest() -> int:
+    """把系统相册（MediaStore）媒体路径写入清单，供「仅上传系统相册」模式使用。"""
+
+    if _context is None:
+        return 0
+    try:
+        from java import jclass
+
+        bridge = jclass("com.aaaa5458.icloudgallery.GalleryMedia")
+        raw = str(bridge.listPaths(_context) or "")
+    except Exception as error:  # noqa: BLE001
+        logger.warning("refresh gallery manifest failed: %s", error)
+        return 0
+    try:
+        from igsync.config import load_config
+
+        config = load_config(_ensure_config())
+        target = os.path.join(config.state_dir, "gallery_media.txt")
+        os.makedirs(config.state_dir, exist_ok=True)
+        paths = []
+        seen = set()
+        for line in raw.splitlines():
+            cleaned = line.strip()
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                paths.append(cleaned)
+        from igsync.security import atomic_write_text
+
+        atomic_write_text(target, "\n".join(paths) + ("\n" if paths else ""))
+        logger.info("system gallery manifest refreshed: %s item(s)", len(paths))
+        return len(paths)
+    except Exception as error:  # noqa: BLE001
+        logger.warning("write gallery manifest failed: %s", error)
+        return 0
+
+
 def start(context=None):
     """Start the dashboard server once; return the URL to open in WebView."""
 
@@ -75,6 +111,7 @@ def start(context=None):
                 media_scanner_factory=android_media_scanner_factory,
                 on_auto_schedule=schedule_auto_sync,
                 on_auto_cancel=cancel_auto_schedule,
+                gallery_refresh=refresh_gallery_manifest,
             )
             server.start_background()
             _server = server

@@ -166,6 +166,8 @@ class Engine:
         media_scanner: Callable[[list[Path]], None] | None = None,
         log: logging.Logger | None = None,
         progress: ProgressReporter | None = None,
+        stop_event: Any | None = None,
+        gallery_refresh: Callable[[], Any] | None = None,
     ) -> None:
         self.config = config
         self.state = state
@@ -178,9 +180,15 @@ class Engine:
         self.upload_roots = [Path(root) for root in config.upload_dirs]
         self.state_dir = Path(config.state_dir)
         self.cookie_dir = Path(config.cookie_dir) if config.cookie_dir else None
+        self.stop_event = stop_event
+        self._gallery_refresh = gallery_refresh
         self._last_space_warning_at = float("-inf")
         self._progress = progress or ProgressReporter()
         self._speed = SpeedMeter(clock)
+
+    def _stop_requested(self) -> bool:
+        event = self.stop_event
+        return bool(event is not None and event.is_set())
 
     def _report(self, **kwargs: Any) -> None:
         """Record progress; reporting must never break a sync."""
@@ -275,7 +283,10 @@ class Engine:
         self._report(phase="scan", current=0, filename=None)
         now_epoch = self.clock()
         now = _utc_now(now_epoch)
+        if self.config.gallery_only:
+            return self._scan_gallery_local(stats, now, now_epoch)
         active_roots: set[Path] = set()
+        stopped = False
 
         for root in self.upload_roots:
             if not root.is_dir():
@@ -284,6 +295,9 @@ class Engine:
             for dirpath, dirnames, filenames in os.walk(
                 root, followlinks=False, onerror=self._walk_error
             ):
+                if self._stop_requested():
+                    stopped = True
+                    break
                 current = Path(dirpath)
                 kept: list[str] = []
                 for name in sorted(dirnames):
@@ -298,100 +312,174 @@ class Engine:
                 for name in sorted(filenames):
                     if is_ignored_file(name):
                         continue
-                    path = current / name
-                    media_type = default_upload_media_type(path)
-                    if media_type is None:
-                        continue
-                    if path.is_symlink():
-                        continue
-                    stats.scanned_local += 1
-                    if stats.scanned_local % 25 == 0:
-                        self._report(
-                            phase="scan",
-                            current=stats.scanned_local,
-                            filename=name,
-                        )
-                    try:
-                        stat = path.stat()
-                    except OSError:
-                        continue
-                    if stat.st_size <= 0:
-                        continue
-                    row = self.state.get_local_by_path(str(path))
-                    settled = now_epoch - stat.st_mtime >= self.config.settle_seconds
-                    if row is None:
-                        if not settled:
-                            continue
-                        try:
-                            hashes = hash_file(path)
-                        except OSError as exc:
-                            self.log.warning("Cannot hash %s: %s", path, exc)
-                            stats.errors += 1
-                            continue
-                        self.state.insert_local(
-                            path=str(path),
-                            size=stat.st_size,
-                            mtime_ns=stat.st_mtime_ns,
-                            hashes=hashes,
-                            media_type=media_type,
-                            origin="discovered",
-                            now=now,
-                        )
-                        stats.new_local += 1
-                        self.log.debug("new local file: %s", path)
-                        continue
-
-                    if row.state != "present":
-                        # The file reappeared. Mark it present and inspect it
-                        # like any other changed file.
-                        self.state.mark_local_present(row.id, now)
-                        row = self.state.get_local(row.id) or row
-
-                    if (
-                        row.size == stat.st_size
-                        and row.mtime_ns == stat.st_mtime_ns
-                        and row.sha256
-                    ):
-                        continue
-                    if not settled:
-                        continue
-                    try:
-                        hashes = hash_file(path)
-                    except OSError as exc:
-                        self.log.warning("Cannot hash %s: %s", path, exc)
-                        stats.errors += 1
-                        continue
-                    if row.sha256 == hashes.sha256:
-                        # Metadata/mtime-only churn: refresh the cheap fields
-                        # without throwing away an upload backoff.
-                        self.state.touch_local(row.id, now)
-                        continue
-                    self.state.update_local_content(
-                        row.id,
-                        size=stat.st_size,
-                        mtime_ns=stat.st_mtime_ns,
-                        hashes=hashes,
-                        media_type=media_type,
-                        now=now,
-                    )
-                    stats.changed_local += 1
-                    self.log.debug("changed local file: %s", path)
+                    self._scan_local_file(current / name, stats, now, now_epoch)
+            if stopped:
+                self.log.info("同步已手动停止，本地扫描中断")
+                break
 
         # Detect deletions only for directories that were actually available
         # this pass. A temporarily unmounted SD card must not mark the library
         # as missing.
-        for row in self.state.list_present_local():
-            path = Path(row.path)
+        if not stopped:
+            for row in self.state.list_present_local():
+                path = Path(row.path)
+                if self._is_internal_path(path):
+                    continue
+                root = self._containing_upload_root(path)
+                if root is None or root not in active_roots:
+                    continue
+                if not path.exists():
+                    self.state.mark_local_missing(row.id, now)
+                    stats.missing_local += 1
+                    self.log.debug("local file is gone: %s", path)
+
+        return stats
+
+    def _scan_local_file(
+        self,
+        path: Path,
+        stats: SyncStats,
+        now: str,
+        now_epoch: float,
+    ) -> None:
+        if is_ignored_file(path.name):
+            return
+        media_type = default_upload_media_type(path)
+        if media_type is None:
+            return
+        if path.is_symlink():
+            return
+        stats.scanned_local += 1
+        if stats.scanned_local % 25 == 0:
+            self._report(
+                phase="scan",
+                current=stats.scanned_local,
+                filename=path.name,
+            )
+        try:
+            stat = path.stat()
+        except OSError:
+            return
+        if stat.st_size <= 0:
+            return
+        row = self.state.get_local_by_path(str(path))
+        settled = now_epoch - stat.st_mtime >= self.config.settle_seconds
+        if row is None:
+            if not settled:
+                return
+            try:
+                hashes = hash_file(path)
+            except OSError as exc:
+                self.log.warning("Cannot hash %s: %s", path, exc)
+                stats.errors += 1
+                return
+            self.state.insert_local(
+                path=str(path),
+                size=stat.st_size,
+                mtime_ns=stat.st_mtime_ns,
+                hashes=hashes,
+                media_type=media_type,
+                origin="discovered",
+                now=now,
+            )
+            stats.new_local += 1
+            self.log.debug("new local file: %s", path)
+            return
+
+        if row.state != "present":
+            # The file reappeared. Mark it present and inspect it
+            # like any other changed file.
+            self.state.mark_local_present(row.id, now)
+            row = self.state.get_local(row.id) or row
+
+        if (
+            row.size == stat.st_size
+            and row.mtime_ns == stat.st_mtime_ns
+            and row.sha256
+        ):
+            return
+        if not settled:
+            return
+        try:
+            hashes = hash_file(path)
+        except OSError as exc:
+            self.log.warning("Cannot hash %s: %s", path, exc)
+            stats.errors += 1
+            return
+        if row.sha256 == hashes.sha256:
+            # Metadata/mtime-only churn: refresh the cheap fields
+            # without throwing away an upload backoff.
+            self.state.touch_local(row.id, now)
+            return
+        self.state.update_local_content(
+            row.id,
+            size=stat.st_size,
+            mtime_ns=stat.st_mtime_ns,
+            hashes=hashes,
+            media_type=media_type,
+            now=now,
+        )
+        stats.changed_local += 1
+        self.log.debug("changed local file: %s", path)
+
+    def _scan_gallery_local(
+        self,
+        stats: SyncStats,
+        now: str,
+        now_epoch: float,
+    ) -> SyncStats:
+        """仅按 Android 系统相册（MediaStore）清单扫描上传来源。
+
+        用户选择「仅上传系统相册内容」时，上传来源不再由 upload_dirs
+        递归决定，而是由系统相册媒体清单决定：Pictures 目录里的缓存图、
+        表情、应用素材等不在相册中的文件不会被扫描/上传。
+        """
+
+        if self._gallery_refresh is not None:
+            try:
+                self._gallery_refresh()
+            except Exception as exc:  # noqa: BLE001 - 刷新失败要显式提示
+                self.log.warning("刷新系统相册清单失败：%s", exc)
+        manifest = self.state_dir / "gallery_media.txt"
+        try:
+            lines = manifest.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            self.log.warning(
+                "系统相册清单不可用，本轮跳过上传扫描；"
+                "请确认应用具备相册/文件访问权限，或关闭「仅上传系统相册内容」"
+            )
+            return stats
+
+        seen: set[str] = set()
+        completed = True
+        for index, raw in enumerate(lines, start=1):
+            if self._stop_requested():
+                completed = False
+                self.log.info("同步已手动停止，系统相册扫描中断")
+                break
+            cleaned = raw.strip()
+            if not cleaned:
+                continue
+            path = Path(cleaned)
             if self._is_internal_path(path):
                 continue
-            root = self._containing_upload_root(path)
-            if root is None or root not in active_roots:
-                continue
-            if not path.exists():
+            if index % 25 == 0:
+                self._report(phase="scan", current=index, filename=path.name)
+            seen.add(str(path))
+            self._scan_local_file(path, stats, now, now_epoch)
+
+        if completed:
+            # 相册清单是完整来源：不在清单里的旧上传行（例如以前误扫进来的
+            # Pictures 杂项）标记为 missing，避免继续被上传。
+            for row in self.state.list_present_local():
+                path = Path(row.path)
+                if self._is_internal_path(path):
+                    continue
+                if str(path) in seen:
+                    continue
                 self.state.mark_local_missing(row.id, now)
                 stats.missing_local += 1
-                self.log.debug("local file is gone: %s", path)
-
+                self.log.debug("not in system gallery anymore: %s", path)
         return stats
 
     def _walk_error(self, error: OSError) -> None:
@@ -407,6 +495,9 @@ class Engine:
             cursor = self.backend.current_cursor()
             count = 0
             for asset in self.backend.list_assets():
+                if self._stop_requested():
+                    self.log.info("同步已手动停止，iCloud 索引扫描中断")
+                    return stats
                 self.state.upsert_remote(asset, now)
                 count += 1
                 if count % 500 == 0:
@@ -438,6 +529,9 @@ class Engine:
             recent_limit = min(5000, max(100, len(changed) * 4 + 50))
             recent_ids: set[str] = set()
             for asset in self.backend.list_recent(recent_limit):
+                if self._stop_requested():
+                    self.log.info("同步已手动停止，iCloud 增量刷新中断")
+                    return stats
                 self.state.upsert_remote(asset, now)
                 recent_ids.add(asset.asset_id)
             found_changed = [asset_id for asset_id in changed if asset_id in recent_ids]
@@ -566,6 +660,11 @@ class Engine:
             bytes_done=0, bytes_total=total_bytes,
         )
         for index, item in enumerate(pending, start=1):
+            if self._stop_requested():
+                self.log.info(
+                    "同步已手动停止，剩余 %s 项下载留待下次", total_pending - index + 1
+                )
+                break
             self._report(
                 phase="download",
                 current=index,
@@ -779,6 +878,11 @@ class Engine:
         total_pending = len(pending)
         self._report(phase="upload", current=0, total=total_pending)
         for index, row in enumerate(pending, start=1):
+            if self._stop_requested():
+                self.log.info(
+                    "同步已手动停止，剩余 %s 项上传留待下次", total_pending - index + 1
+                )
+                break
             self._report(
                 phase="upload",
                 current=index,
@@ -959,11 +1063,16 @@ class Engine:
 
         stats = SyncStats()
         stats.add(self.scan_local())
-        stats.add(self.refresh_remote())
-        stats.add(self.reconcile_remote())
-        stats.add(self.reconcile_local())
+        if not self._stop_requested():
+            stats.add(self.refresh_remote())
+        if not self._stop_requested():
+            stats.add(self.reconcile_remote())
+        if not self._stop_requested():
+            stats.add(self.reconcile_local())
         self.state.meta_set("last_sync_at", _utc_now(self.clock()))
         self._report(phase="verify", done=True)
+        if self._stop_requested():
+            self.log.info("同步已手动停止（已完成部分已保存，下次继续）")
         return stats
 
     def plan_once(self) -> PlanStats:
@@ -980,6 +1089,8 @@ class Engine:
         local_index = self._local_variant_index()
         cutoff = self._download_cutoff()
         for item in self.state.pending_remote_resources():
+            if self._stop_requested():
+                break
             if self.state.has_link(item.asset_id, item.role):
                 continue
             if not self._download_allowed(item, cutoff):
@@ -998,6 +1109,8 @@ class Engine:
 
         remote_index = self._remote_fingerprint_index()
         for row in self.state.list_unsynced_local():
+            if self._stop_requested():
+                break
             if row.sha256 is None or not self._candidate_ok(row):
                 continue
             hashes = row.content_hashes()

@@ -440,3 +440,50 @@ def test_upload_skips_name_size_match_when_linked_content_differs(tmp_path):
         assert second.uploaded == 1
         assert len(backend.upload_calls) == 2
         assert len(backend.present) == 2
+
+
+def test_gallery_only_uploads_only_media_in_gallery_manifest(tmp_path):
+    backend = FakeBackend()
+    with make_harness(tmp_path, backend, gallery_only=True) as h:
+        good = write_file(h.upload / "Camera" / "IMG_1.JPG", b"gallery-photo")
+        junk = write_file(h.upload / "Pictures" / "cache" / "icon.png", b"junk-asset")
+        manifest = tmp_path / "state" / "gallery_media.txt"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(str(good) + "\n", encoding="utf-8")
+
+        stats = h.engine.sync_once()
+        assert stats.uploaded == 1
+        assert backend.upload_calls == [str(good)]
+        assert h.state.get_local_by_path(str(junk)) is None
+
+        # 相册清单变空后，之前扫进来的文件不再属于上传来源
+        manifest.write_text("", encoding="utf-8")
+        again = h.engine.sync_once()
+        assert again.uploaded == 0
+        row = h.state.get_local_by_path(str(good))
+        assert row is not None and row.state == "missing"
+
+
+def test_gallery_only_calls_refresh_hook_before_scan(tmp_path):
+    backend = FakeBackend()
+    calls = []
+    manifest = tmp_path / "state" / "gallery_media.txt"
+
+    def refresh():
+        calls.append(1)
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text("", encoding="utf-8")
+
+    with make_harness(tmp_path, backend, gallery_only=True) as h:
+        h.engine._gallery_refresh = refresh
+        h.engine.scan_local()
+    assert calls == [1]
+
+
+def test_gallery_only_without_manifest_skips_upload_scan(tmp_path):
+    backend = FakeBackend()
+    with make_harness(tmp_path, backend, gallery_only=True) as h:
+        write_file(h.upload / "IMG_1.JPG", b"photo")
+        stats = h.engine.sync_once()
+        assert stats.uploaded == 0
+        assert backend.upload_calls == []

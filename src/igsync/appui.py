@@ -60,9 +60,11 @@ class SyncController:
         backend_factory=None,
         media_scanner_factory=None,
         on_auth_error=None,
+        gallery_refresh=None,
     ) -> None:
         self.config_path = config_path
         self._on_auth_error = on_auth_error
+        self._gallery_refresh = gallery_refresh
         self._backend_factory = backend_factory or (lambda cfg: PyiCloudBackend(cfg))
         self._media_scanner_factory = media_scanner_factory or (
             lambda cfg: MediaScanner(cfg, log=logging.getLogger("igsync.media_scan"))
@@ -125,6 +127,7 @@ class SyncController:
                 "last_result": self._last_result,
                 "last_error": self._last_error,
                 "logs_next": self._log_seq,
+                "stopping": bool(self._mode != "idle" and self._stop.is_set()),
                 "progress": self._progress.snapshot(),
             }
 
@@ -154,13 +157,14 @@ class SyncController:
         return {"ok": True, "mode": kind}
 
     def stop(self) -> dict[str, Any]:
+        """停止当前任务（自动同步、一次性同步与预览都支持中途停止）。"""
+
         with self._lock:
-            if self._mode == "auto":
-                self._stop.set()
-                return {"ok": True, "stopping": True}
-            if self._mode != "idle":
-                raise WebError("当前任务是一次性预览/同步，无法中途停止，等它完成即可。")
-            return {"ok": True}
+            if self._mode == "idle":
+                return {"ok": True, "stopping": False}
+            self._stop.set()
+            logger.info("%s job stop requested by user", self._mode)
+            return {"ok": True, "stopping": True, "mode": self._mode}
 
     def maybe_auto_start(self) -> bool:
         """Start the auto loop when the config asks for it (Android boot)."""
@@ -217,13 +221,22 @@ class SyncController:
                     media_scanner=self._media_scanner_factory(config),
                     log=logging.getLogger("igsync.engine"),
                     progress=self._progress,
+                    stop_event=self._stop,
+                    gallery_refresh=self._gallery_refresh,
                 )
                 if kind == "plan":
                     logger.info("%s job: 正在扫描照片库（只读，不传输）…", kind)
                     payload = asdict(engine.plan_once())
-                    logger.info("%s job ended ok", kind)
+                    if self._stop.is_set():
+                        payload["stopped"] = True
+                        logger.info("%s job stopped by user", kind)
+                    else:
+                        logger.info("%s job ended ok", kind)
                 elif kind == "sync":
                     payload = asdict(engine.sync_once())
+                    if self._stop.is_set():
+                        payload["stopped"] = True
+                        logger.info("%s job stopped by user", kind)
                 else:
                     engine.run_loop(stop_event=self._stop)
                     payload = {"stopped": True}
@@ -299,8 +312,10 @@ class AppWebApp(LoginWebApp):
         media_scanner_factory=None,
         on_auto_schedule=None,
         on_auto_cancel=None,
+        gallery_refresh=None,
     ) -> None:
         super().__init__(config, config_path)
+        self._gallery_refresh = gallery_refresh
         self.session_notice: str | None = None
         # WorkManager 调度钩子（Android 侧注入）；桌面/测试留空即不调度
         self._on_auto_schedule = on_auto_schedule
@@ -312,6 +327,7 @@ class AppWebApp(LoginWebApp):
             ),
             media_scanner_factory=media_scanner_factory,
             on_auth_error=self._expire_session,
+            gallery_refresh=gallery_refresh,
         )
 
     def _sync_auto_schedule(self) -> None:
@@ -437,6 +453,7 @@ class AppWebApp(LoginWebApp):
             "region": config.region,
             "mirror_dir": config.mirror_dir,
             "upload_dirs": list(config.upload_dirs),
+            "gallery_only": bool(config.gallery_only),
             "download_media_types": list(config.download_media_types),
             "download_since_days": config.download_since_days,
             "recent_days": config.recent_days,
@@ -620,6 +637,8 @@ class AppWebApp(LoginWebApp):
             else:
                 raise WebError("上传目录格式无效。")
             config.upload_dirs = [line.strip() for line in lines if line.strip()]
+        if "gallery_only" in data:
+            config.gallery_only = bool(data["gallery_only"])
         if "download_media_types" in data:
             raw = data["download_media_types"]
             if not isinstance(raw, list):
@@ -683,6 +702,64 @@ class AppWebApp(LoginWebApp):
 
     def stop_job(self) -> dict[str, Any]:
         return self.controller.stop()
+
+    def cloud_list(
+        self,
+        *,
+        offset: int = 0,
+        limit: int = 40,
+        media_type: str = "all",
+        query: str = "",
+    ) -> dict[str, Any]:
+        """应用内「云端」页：分页浏览 iCloud 照片图库索引（只读本地状态库）。"""
+
+        config = load_config(self.config_path)
+        kind = (media_type or "all").strip().lower()
+        if kind not in {"all", "image", "video"}:
+            kind = "all"
+        try:
+            offset = max(0, int(offset))
+        except (TypeError, ValueError):
+            offset = 0
+        try:
+            limit = max(1, min(100, int(limit)))
+        except (TypeError, ValueError):
+            limit = 40
+        try:
+            state = State(config.state_db_path)
+        except Exception as exc:  # noqa: BLE001
+            raise WebError(f"无法读取云端索引：{exc}") from exc
+        try:
+            total, items = state.list_remote_assets_page(
+                offset=offset,
+                limit=limit,
+                media_type=None if kind == "all" else kind,
+                query=query,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise WebError(f"无法读取云端索引：{exc}") from exc
+        finally:
+            state.close()
+        for item in items:
+            relation = item.pop("relation", None)
+            local_path = item.pop("local_path", None)
+            if relation == "downloaded":
+                status_text = "已下载"
+            elif relation in {"matched", "uploaded", "recovered"}:
+                status_text = "已上传" if relation == "uploaded" else "本地已有"
+            else:
+                status_text = "仅云端"
+            item["status"] = status_text
+            item["relation"] = relation
+            item["local_path"] = local_path
+        return {
+            "items": items,
+            "total": total,
+            "offset": offset,
+            "limit": limit,
+            "media_type": kind,
+            "query": query,
+        }
 
     def _clear_last_error(self) -> None:
         """登录/验证码成功后清掉旧的缺票错误，避免状态页继续弹重新登录。"""
@@ -781,6 +858,32 @@ class _AppHandler(_Handler):
             raw_path = parse_qs(parsed.query).get("path", [""])[0]
             self._json(200, self.app.dir_check(raw_path))
             return
+        if parsed.path == "/api/cloud":
+            if not self._authorized():
+                self._forbidden()
+                return
+            qs = parse_qs(parsed.query)
+            raw_offset = qs.get("offset", ["0"])[0]
+            raw_limit = qs.get("limit", ["40"])[0]
+            try:
+                offset = int(raw_offset)
+                limit = int(raw_limit)
+            except ValueError:
+                self._json(400, {"error": "分页参数无效"})
+                return
+            try:
+                self._json(
+                    200,
+                    self.app.cloud_list(
+                        offset=offset,
+                        limit=limit,
+                        media_type=qs.get("type", ["all"])[0],
+                        query=qs.get("q", [""])[0],
+                    ),
+                )
+            except WebError as error:
+                self._json(400, {"error": str(error)})
+            return
         super().do_GET()
 
     def do_POST(self) -> None:  # noqa: N802
@@ -791,6 +894,7 @@ class _AppHandler(_Handler):
             "/api/sync",
             "/api/auto/start",
             "/api/auto/stop",
+            "/api/stop",
             "/api/logout",
             "/api/dir/mkdir",
         }
@@ -830,7 +934,7 @@ class _AppHandler(_Handler):
                 self._json(200, self.app.start_job("sync"))
             elif path == "/api/auto/start":
                 self._json(200, self.app.start_job("auto"))
-            elif path == "/api/auto/stop":
+            elif path in {"/api/auto/stop", "/api/stop"}:
                 self._json(200, self.app.stop_job())
             elif path == "/api/logout":
                 self._json(200, self.app.logout())
@@ -855,6 +959,7 @@ class AppWebServer:
         media_scanner_factory=None,
         on_auto_schedule=None,
         on_auto_cancel=None,
+        gallery_refresh=None,
     ) -> None:
         self.config = config
         self.config_path = config_path
@@ -865,6 +970,7 @@ class AppWebServer:
             media_scanner_factory=media_scanner_factory,
             on_auto_schedule=on_auto_schedule,
             on_auto_cancel=on_auto_cancel,
+            gallery_refresh=gallery_refresh,
         )
         self.httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -1079,6 +1185,18 @@ input[type=number] { font-variant-numeric:tabular-nums; }
 
 /* ---- 按钮：每屏至多 1 个实心主按钮 ---- */
 .actions { display:flex; flex-wrap:wrap; gap:var(--s1); margin-top:var(--s3); }
+.linkbtn { display:inline-block; margin-top:8px; padding:4px 0; background:none;
+           border:0; color:var(--primary); font-weight:600; min-height:32px; }
+.cloud-list { margin-top:8px; }
+.cloud-item { display:flex; gap:10px; align-items:flex-start; padding:9px 0;
+              border-bottom:1px solid var(--line); }
+.cloud-ico { flex:0 0 auto; width:38px; height:38px; border-radius:8px;
+             background:var(--line); display:flex; align-items:center;
+             justify-content:center; font-size:17px; color:var(--muted); }
+.cloud-main { min-width:0; flex:1 1 auto; }
+.cloud-name { font-weight:600; word-break:break-all; }
+.cloud-sub { color:var(--muted); font-size:var(--fs-cap); margin-top:2px; }
+.cloud-empty { color:var(--muted); padding:18px 0; text-align:center; }
 button { display:inline-flex; align-items:center; justify-content:center;
   min-height:44px; padding:0 18px; font:inherit; font-size:var(--fs-body);
   font-weight:600; border-radius:var(--r-ctl); cursor:pointer;
@@ -1309,11 +1427,35 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
       <button type="button" class="primary grow" id="btn-sync">同步一次</button>
       <button type="button" id="btn-plan">预览（不传输）</button>
     </div>
+    <button type="button" class="danger" id="btn-stop" hidden
+            style="width:100%; margin-top:8px">停止同步</button>
+    <button type="button" class="linkbtn" id="open-cloud">查看 iCloud 里的内容 ›</button>
     <p class="muted" id="gate-hint" hidden>请先登录 Apple 账号</p>
     <p id="message" role="status"></p>
 
     <h3 class="sub">上次结果</h3>
     <pre id="result-box" class="empty">尚无同步记录<br>登录后点击「同步一次」开始</pre>
+  </section>
+
+  <!-- ================= iCloud 内容 ================= -->
+  <section class="card view" id="view-cloud" hidden>
+    <h2 class="sec">iCloud 内容 <span class="badge" id="cloud-total">—</span></h2>
+    <div class="row" style="align-items:center; gap:8px">
+      <input id="cloud-search" placeholder="搜索文件名" style="margin-top:0">
+      <div style="flex:0 0 auto">
+        <button type="button" id="cloud-refresh" style="min-height:44px">刷新</button>
+      </div>
+    </div>
+    <div class="chips" id="cloud-filters">
+      <button type="button" class="chipbtn on" data-type="all">全部</button>
+      <button type="button" class="chipbtn" data-type="image">照片</button>
+      <button type="button" class="chipbtn" data-type="video">视频</button>
+    </div>
+    <div class="field-note">这里显示 iCloud 照片图库的清单（来自最近一次同步索引），不下载文件。</div>
+    <div id="cloud-list" class="cloud-list"></div>
+    <div class="actions">
+      <button type="button" class="grow" id="cloud-more" hidden>加载更多</button>
+    </div>
   </section>
 
   <!-- ================= 同步设置 ================= -->
@@ -1409,6 +1551,15 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
       <button type="button" id="btn-mkdir">创建该目录</button>
     </div>
 
+    <h3 class="sub">上传来源</h3>
+    <div class="switch">
+      <div>
+        <div class="txt">仅上传系统相册内容</div>
+        <div class="sub">只同步手机相册里的照片和视频，忽略 Pictures 等目录里的缓存图、表情、应用素材</div>
+      </div>
+      <input type="checkbox" id="cfg-gallery"><label class="track" for="cfg-gallery"></label>
+    </div>
+    <p class="field-note" id="gallery-note" hidden>已开启系统相册模式：上传来源由手机相册决定，下面的上传目录暂不使用</p>
     <h3 class="sub">上传目录</h3>
     <textarea id="cfg-uploads" placeholder="/sdcard/DCIM/Camera"></textarea>
     <div class="field-note" id="uploads-note">每行一个路径</div>
@@ -1469,6 +1620,8 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 <nav class="tabbar">
   <button type="button" class="tab on" data-view="view-overview">
     <span class="ico">◎</span><span>概览</span></button>
+  <button type="button" class="tab" data-view="view-cloud">
+    <span class="ico">☁</span><span>云端</span></button>
   <button type="button" class="tab" data-view="view-settings">
     <span class="ico">⇅</span><span>同步设置</span></button>
   <button type="button" class="tab" data-view="view-logs">
@@ -1682,6 +1835,17 @@ function applyScopeLinkage() {
   return scope;
 }
 
+// 系统相册模式：上传来源由 MediaStore 清单决定，目录输入暂不参与
+function applyGalleryLinkage() {
+  const on = !!($("cfg-gallery") && $("cfg-gallery").checked);
+  if ($("gallery-note")) $("gallery-note").hidden = !on;
+  const box = $("cfg-uploads");
+  if (box) box.disabled = on;
+  document.querySelectorAll(".chipbtn").forEach(btn => {
+    if (btn.dataset.dir) btn.disabled = on;
+  });
+}
+
 // 保留空间校验：非负整数、≥2048 MiB、≤ 当前可用
 function validateFree() {
   const el = $("cfg-free"), note = $("free-note");
@@ -1709,6 +1873,12 @@ function validateFree() {
 // 上传目录逐行校验
 function validateDirs() {
   const box = $("cfg-uploads"), note = $("uploads-note");
+  if ($("cfg-gallery") && $("cfg-gallery").checked) {
+    box.classList.remove("bad");
+    note.classList.remove("bad");
+    note.textContent = "系统相册模式：此目录暂不使用";
+    return true;
+  }
   const lines = box.value.split("\n").map(s => s.trim()).filter(Boolean);
   const seen = new Set(), bad = [], dup = [];
   for (const p of lines) {
@@ -1884,6 +2054,9 @@ function renderStatus(d) {
   $("btn-auto").textContent = d.mode === "auto" ? "停止自动同步" : "开始自动同步";
   $("btn-auto").disabled = (d.busy && d.mode !== "auto")
     || !logged || insufficient || blocked;
+  $("btn-stop").hidden = !d.busy;
+  $("btn-stop").disabled = !!d.stopping;
+  $("btn-stop").textContent = d.stopping ? "正在停止…" : "停止同步";
   $("acct-switch").disabled = !logged;
   $("acct-logout").disabled = !logged;
 
@@ -1908,6 +2081,7 @@ function renderStatus(d) {
     const rememberedDays = cfg.recent_days || cfg.download_since_days || DEFAULT_DAYS;
     $("cfg-days").value = rememberedDays;
     $("cfg-auto").checked = !!cfg.auto_sync;
+    $("cfg-gallery").checked = !!cfg.gallery_only;
     $("cfg-wifi-only").checked = !!cfg.auto_wifi_only;
     $("cfg-charging-only").checked = !!cfg.auto_charging_only;
     $("cfg-interval").value = String(cfg.auto_interval_hours || 24);
@@ -1928,6 +2102,7 @@ function renderStatus(d) {
     });
   }
   applyScopeLinkage();
+  applyGalleryLinkage();
   validateFree();
   validateDirs();
   checkMirror(false);
@@ -1964,7 +2139,7 @@ function renderResult(d) {
   const row = (k, v) => '<span class="k">' + k + '</span> ' + v;
   const lines = [];
   if (r.stopped) {
-    lines.push(row("状态", "自动同步已停止"));
+    lines.push(row("状态", "已手动停止（未完成的任务下次继续）"));
   } else if ("remote_downloads" in r) {
     lines.push('<span class="k">预览结果（未传输任何文件）</span>');
     lines.push(row("待下载", r.remote_downloads + " 个 · 约 " + fmtBytes(r.remote_download_bytes)));
@@ -2103,6 +2278,7 @@ function collectConfigPayload() {
   return {
     mirror_dir: $("cfg-mirror").value.trim(),
     upload_dirs: $("cfg-uploads").value,
+    gallery_only: $("cfg-gallery").checked,
     download_media_types: types,
     recent_days: recentDays,
     download_since_days: since,
@@ -2198,6 +2374,20 @@ $("btn-auto").addEventListener("click", async () => {
     }
     refresh();
   } catch (e) { msg(e.message, "error"); }
+});
+
+$("btn-stop").addEventListener("click", async () => {
+  msg("正在停止同步…");
+  try {
+    await call("/api/stop", {});
+  } catch (e) { msg(e.message, "error"); }
+  refresh();
+});
+
+$("cfg-gallery").addEventListener("change", () => {
+  applyGalleryLinkage();
+  validateDirs();
+  scheduleAutoSave();
 });
 
 $("acct-logout").addEventListener("click", async () => {
@@ -2303,21 +2493,111 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !$("login-section").hidden) closeLoginSheet();
 });
 
-// ---- 底部导航：三视图切换 ---------------------------------------
+// ---- 底部导航：多视图切换 ---------------------------------------
+function showView(wanted) {
+  document.querySelectorAll(".tab").forEach((item) => {
+    item.classList.toggle("on", item.dataset.view === wanted);
+  });
+  document.querySelectorAll(".view").forEach((view) => {
+    view.hidden = view.id !== wanted;
+  });
+  window.scrollTo({top: 0});
+  if (wanted === "view-logs") {
+    requestAnimationFrame(scrollLogsToLatest);
+    setTimeout(scrollLogsToLatest, 80);
+  }
+  if (wanted === "view-cloud") loadCloud(true);
+}
+
 document.querySelectorAll(".tab").forEach((tab) => {
-  tab.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((item) => {
-      item.classList.toggle("on", item === tab);
+  tab.addEventListener("click", () => showView(tab.dataset.view));
+});
+
+// ---- iCloud 内容清单（只读状态库，不下载文件） --------------------
+const CLOUD_PAGE = 40;
+let cloudItems = [], cloudTotal = 0, cloudType = "all", cloudQuery = "";
+let cloudLoading = false;
+
+function cloudDate(v) {
+  if (!v) return "";
+  const d = new Date(v);
+  if (isNaN(d.getTime())) return String(v).slice(0, 10);
+  const p = n => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+}
+
+function renderCloud() {
+  const list = $("cloud-list");
+  list.textContent = "";
+  $("cloud-total").textContent = cloudTotal
+    ? (cloudItems.length + " / " + cloudTotal) : (cloudLoading ? "…" : "0");
+  if (!cloudItems.length) {
+    const empty = document.createElement("div");
+    empty.className = "cloud-empty";
+    const ready = statusData && statusData.remote_index && statusData.remote_index.initialized;
+    empty.textContent = cloudLoading ? "正在读取云端清单…"
+      : (ready ? "没有符合条件的 iCloud 内容" : "还没有 iCloud 清单，请先登录并同步一次");
+    list.appendChild(empty);
+  }
+  for (const item of cloudItems) {
+    const row = document.createElement("div"); row.className = "cloud-item";
+    const ico = document.createElement("div"); ico.className = "cloud-ico";
+    ico.textContent = item.media_type === "video" ? "▶" : "▧";
+    const main = document.createElement("div"); main.className = "cloud-main";
+    const name = document.createElement("div"); name.className = "cloud-name";
+    name.textContent = item.filename || item.asset_id || "(未命名)";
+    const sub = document.createElement("div"); sub.className = "cloud-sub";
+    const bits = [item.media_type === "video" ? "视频" : "照片"];
+    if (item.is_live) bits.push("实况");
+    if (item.size) bits.push(fmtBytes(item.size));
+    if (item.asset_date) bits.push(cloudDate(item.asset_date));
+    bits.push(item.status || "仅云端");
+    sub.textContent = bits.join(" · ");
+    main.append(name, sub);
+    row.append(ico, main);
+    list.appendChild(row);
+  }
+  $("cloud-more").hidden = cloudItems.length >= cloudTotal || !cloudItems.length;
+}
+
+async function loadCloud(reset) {
+  if (cloudLoading) return;
+  cloudLoading = true;
+  if (reset) { cloudItems = []; cloudTotal = 0; }
+  renderCloud();
+  try {
+    const offset = reset ? 0 : cloudItems.length;
+    const params = "offset=" + offset + "&limit=" + CLOUD_PAGE
+      + "&type=" + encodeURIComponent(cloudType)
+      + "&q=" + encodeURIComponent((cloudQuery || "").trim());
+    const d = await call("/api/cloud?" + params);
+    cloudTotal = d.total || 0;
+    if (reset) cloudItems = d.items || [];
+    else cloudItems = cloudItems.concat(d.items || []);
+  } catch (e) {
+    msg("读取 iCloud 内容失败：" + e.message, "error");
+  } finally {
+    cloudLoading = false;
+    renderCloud();
+  }
+}
+
+$("open-cloud").addEventListener("click", () => showView("view-cloud"));
+$("cloud-refresh").addEventListener("click", () => loadCloud(true));
+$("cloud-more").addEventListener("click", () => loadCloud(false));
+let cloudSearchTimer = null;
+$("cloud-search").addEventListener("input", () => {
+  cloudQuery = $("cloud-search").value;
+  clearTimeout(cloudSearchTimer);
+  cloudSearchTimer = setTimeout(() => loadCloud(true), 350);
+});
+document.querySelectorAll("#cloud-filters .chipbtn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    cloudType = btn.dataset.type || "all";
+    document.querySelectorAll("#cloud-filters .chipbtn").forEach((other) => {
+      other.classList.toggle("on", other === btn);
     });
-    const wanted = tab.dataset.view;
-    document.querySelectorAll(".view").forEach((view) => {
-      view.hidden = view.id !== wanted;
-    });
-    window.scrollTo({top: 0});
-    if (wanted === "view-logs") {
-      requestAnimationFrame(scrollLogsToLatest);
-      setTimeout(scrollLogsToLatest, 80);
-    }
+    loadCloud(true);
   });
 });
 

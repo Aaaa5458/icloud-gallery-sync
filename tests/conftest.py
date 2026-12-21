@@ -35,6 +35,7 @@ def make_harness(
     min_free_bytes: int = 512 * 1024 * 1024,
     media_scanner=None,
     progress=None,
+    gallery_only: bool = False,
 ):
     upload = tmp_path / "uploads"
     upload.mkdir(parents=True, exist_ok=True)
@@ -44,6 +45,7 @@ def make_harness(
         region="global",
         mirror_dir=str(mirror),
         upload_dirs=[str(upload)],
+        gallery_only=gallery_only,
         cookie_dir=str(tmp_path / "cookies"),
         state_dir=str(tmp_path / "state"),
         poll_local_seconds=1.0,

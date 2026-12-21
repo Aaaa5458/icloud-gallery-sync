@@ -113,6 +113,12 @@ def test_app_config_update_scope(tmp_path):
     assert status["config"]["download_media_types"] == ["image"]
     assert status["config"]["download_since_days"] == 30.0
 
+    status = app.update_config({"gallery_only": True})
+    assert status["config"]["gallery_only"] is True
+    assert load_config(path).gallery_only is True
+    status = app.update_config({"gallery_only": False})
+    assert status["config"]["gallery_only"] is False
+
     with pytest.raises(WebError):
         app.update_config({"region": "mars"})
     with pytest.raises(WebError):
@@ -416,3 +422,109 @@ def test_android_service_updates_notification_progress():
     assert "notify_upload_title" in service and "notify_download_title" in service
     assert "notify_upload_title" in strings and "notify_download_title" in strings
     assert 'android:stopWithTask="false"' in manifest
+
+
+def test_controller_stop_interrupts_running_sync(tmp_path):
+    import threading
+
+    class BlockingBackend(FakeBackend):
+        def __init__(self):
+            super().__init__()
+            self.started = threading.Event()
+            self.release = threading.Event()
+            self.first = True
+
+        def upload(self, path):
+            if self.first:
+                self.first = False
+                self.started.set()
+                self.release.wait(5)
+            return super().upload(path)
+
+    _, path = _make_config(tmp_path)
+    backend = BlockingBackend()
+    controller = _controller(path, backend)
+    write_file(tmp_path / "uploads" / "A.JPG", b"first")
+    write_file(tmp_path / "uploads" / "B.JPG", b"second")
+    assert controller.start("sync")["mode"] == "sync"
+    assert backend.started.wait(10)
+    result = controller.stop()
+    assert result["ok"] is True and result["stopping"] is True
+    assert controller.status()["stopping"] is True
+    backend.release.set()
+    assert controller.wait_idle(30)
+    status = controller.status()
+    assert status["last_result"]["stopped"] is True
+    assert len(backend.upload_calls) == 1
+
+
+def test_cloud_list_filters_paginates_and_marks_status(tmp_path):
+    from datetime import datetime, timezone
+
+    from igsync.models import RemoteAsset, RemoteResource
+    from igsync.state import State
+
+    config, path = _make_config(tmp_path)
+    state = State(config.state_db_path)
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        for asset_id, filename, media_type in (
+            ("a1", "cat_001.JPG", "image"),
+            ("a2", "dog.mp4", "video"),
+            ("a3", "cat_002.JPG", "image"),
+        ):
+            state.upsert_remote(
+                RemoteAsset(
+                    asset_id=asset_id,
+                    filename=filename,
+                    media_type=media_type,
+                    size=100,
+                    asset_date=now,
+                    added_date=now,
+                    resources={
+                        "primary": RemoteResource(
+                            role="primary",
+                            key="original",
+                            filename=filename,
+                            size=100,
+                            media_type=media_type,
+                        )
+                    },
+                ),
+                now,
+            )
+    finally:
+        state.close()
+    app = AppWebApp(load_config(path), path)
+    page = app.cloud_list(offset=0, limit=1, media_type="image", query="cat")
+    assert page["total"] == 2
+    assert len(page["items"]) == 1
+    assert page["items"][0]["filename"].startswith("cat_")
+    assert page["items"][0]["status"] == "仅云端"
+    videos = app.cloud_list(media_type="video")
+    assert videos["total"] == 1
+    assert videos["items"][0]["filename"] == "dog.mp4"
+
+
+def test_dashboard_has_stop_gallery_and_cloud_entry():
+    from igsync.appui import APP_PAGE
+
+    page = APP_PAGE
+    assert 'id="btn-stop"' in page and "停止同步" in page
+    assert '/api/stop' in page
+    assert "仅上传系统相册内容" in page
+    assert "cfg-gallery" in page and "gallery_only" in page
+    assert 'id="view-cloud"' in page and 'id="open-cloud"' in page
+    assert "/api/cloud?" in page
+    assert "showView" in page
+
+
+def test_android_gallery_manifest_bridge_wired():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    java = (root / "android/app/src/main/java/com/aaaa5458/icloudgallery/GalleryMedia.java").read_text(encoding="utf-8")
+    bridge = (root / "android/app/src/main/python/igsync_app.py").read_text(encoding="utf-8")
+    assert "MediaStore" in java and "listPaths" in java
+    assert "refresh_gallery_manifest" in bridge
+    assert "gallery_refresh=refresh_gallery_manifest" in bridge

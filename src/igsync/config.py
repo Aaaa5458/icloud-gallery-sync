@@ -82,6 +82,9 @@ class Config:
     region: str = "auto"  # auto | cn | global
     mirror_dir: str = ""
     upload_dirs: list[str] = field(default_factory=list)
+    # Android 系统相册模式：只上传 MediaStore 相册清单里的照片/视频，
+    # 避免把 Pictures 等目录里的缓存图、表情、应用素材也传上去。
+    gallery_only: bool = False
     cookie_dir: str = ""
     state_dir: str = ""
     poll_local_seconds: float = 10.0
@@ -143,6 +146,8 @@ class Config:
             raise ConfigError("settle_seconds must be zero or more")
         if not isinstance(self.max_upload_attempts, int) or self.max_upload_attempts < 1:
             raise ConfigError("max_upload_attempts must be at least 1")
+        if not isinstance(self.gallery_only, bool):
+            raise ConfigError("gallery_only must be true or false")
         if not isinstance(self.auto_sync, bool):
             raise ConfigError("auto_sync must be true or false")
         if not isinstance(self.auto_wifi_only, bool):
