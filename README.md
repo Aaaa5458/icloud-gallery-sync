@@ -18,8 +18,10 @@
 
 ## 当前状态
 
-0.3.20：
+0.3.21：
 
+- **重启后云端缩略图仍可显示（0.3.21）**：登录态从磁盘 Cookie 自动恢复后，
+  缩略图请求不再因缺少会话对象而全部落空；
 - **云端显示缩略图（0.3.20）**：「云端」页每项显示真实照片缩略图（视频显示封面），
   按需加载 iCloud 小图并缓存，不下载原图；
 - **随时停止同步（0.3.19）**：概览页在同步/自动同步/预览运行期间显示醒目的「停止同步」按钮，
@@ -177,7 +179,7 @@ igsync init --apple-id you@example.com --region cn
 ```
 
 也可以从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud_gallery_sync-0.3.20-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
+`icloud_gallery_sync-0.3.21-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
 得到的命令都是 `igsync`。
 
 `region` 可选 `auto` / `cn` / `global`。中国大陆账号请显式使用 `cn`。`auto` 只是沿用
@@ -236,7 +238,7 @@ igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
 ### 方式一：直接安装 App（推荐）
 
 从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud-gallery-sync-v0.3.20-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
+`icloud-gallery-sync-v0.3.21-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
 首次启动会引导你授权：
 
 - **所有文件访问**：读写手机相册目录（`/sdcard/DCIM`、`/sdcard/Pictures`）；

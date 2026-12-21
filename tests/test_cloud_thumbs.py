@@ -78,6 +78,36 @@ def test_cloud_thumb_uses_cache_without_network(tmp_path):
     assert get_cloud_thumb(config, None, "a1") == (_JPEG, "image/jpeg")
 
 
+def test_cloud_thumb_restores_session_when_no_login_api(tmp_path, monkeypatch):
+    """重启 App 后 authenticated_api 为空：应走 cookie 恢复路径而不是直接放弃。"""
+
+    import igsync.cloud_thumbs as thumbs
+
+    config, _, app = _setup(tmp_path)
+    app.authenticated_api = None
+    seen = []
+
+    class _Resource:
+        size = 1024
+
+    class _Photo:
+        resources = {"thumb": _Resource()}
+
+    class _Backend:
+        def __init__(self, cfg, api=None):
+            seen.append(api)
+
+        def _get_photo(self, asset_id):
+            return _Photo()
+
+        def download(self, asset_id, key, destination):
+            destination.write_bytes(_JPEG)
+
+    monkeypatch.setattr(thumbs, "_backend_for", lambda cfg, api: _Backend(cfg, api))
+    assert app.cloud_thumb("a1") == (_JPEG, "image/jpeg")
+    assert seen == [None]
+
+
 def test_cloud_thumb_downloads_small_image_and_skips_video_bytes(tmp_path, monkeypatch):
     import igsync.cloud_thumbs as thumbs
 

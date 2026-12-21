@@ -44,9 +44,14 @@ _download_sema = threading.Semaphore(2)
 
 
 def _backend_for(config: Config, api: Any) -> PyiCloudBackend:
-    """复用同一 api 对象的 backend，避免并发加载缩略图时重复初始化照片服务。"""
+    """复用同一 api 对象的 backend，避免并发加载缩略图时重复初始化照片服务。
 
-    key = id(api)
+    ``api`` 为 ``None`` 时（例如重启 App 后从磁盘 cookie 恢复登录态），
+    交给 :class:`PyiCloudBackend` 的 ``connect()`` 按 cookie 目录重建服务，
+    与同步引擎走同一条会话恢复路径。
+    """
+
+    key = (id(api), config.cookie_dir)
     with _backend_lock:
         backend = _backends.get(key)
         if backend is None:
@@ -155,9 +160,6 @@ def get_cloud_thumb(
                 return data, ctype
         except OSError:
             pass
-    if api is None:
-        return None
-
     with _asset_lock(asset_id):
         # 并发请求可能在等待锁期间已经写入缓存
         if cache.is_file():
@@ -170,17 +172,20 @@ def get_cloud_thumb(
                 pass
         backend = _backend_for(config, api)
         with _download_sema:
+            try:
+                photo = backend._get_photo(asset_id)
+            except Exception as exc:  # noqa: BLE001 - 单张失败不影响清单
+                logger.info("云端缩略图读取失败 %s：%s", asset_id, exc)
+                return None
+            resources = dict(getattr(photo, "resources", {}) or {})
+            errors: list[str] = []
             for key in _THUMB_KEYS:
+                resource = resources.get(key)
+                size = getattr(resource, "size", None)
+                limit = _MAX_ORIGINAL_BYTES if key == "original" else _MAX_BYTES
+                if isinstance(size, int) and size > limit:
+                    continue
                 try:
-                    photo = backend._get_photo(asset_id)
-                    resources = dict(getattr(photo, "resources", {}) or {})
-                    resource = resources.get(key)
-                    size = getattr(resource, "size", None)
-                    limit = (
-                        _MAX_ORIGINAL_BYTES if key == "original" else _MAX_BYTES
-                    )
-                    if isinstance(size, int) and size > limit:
-                        continue
                     with tempfile.TemporaryDirectory(prefix="igsync-thumb-") as tmpdir:
                         target = Path(tmpdir) / "thumb.bin"
                         backend.download(asset_id, key, target)
@@ -192,5 +197,9 @@ def get_cloud_thumb(
                         _save_cache(cache, data)
                         return data, ctype
                 except Exception as exc:  # noqa: BLE001 - 单张失败不影响清单
-                    logger.debug("cloud thumb %s/%s failed: %s", asset_id, key, exc)
+                    errors.append(f"{key}:{exc}")
+            if errors:
+                logger.info(
+                    "云端缩略图下载失败 %s：%s", asset_id, "; ".join(errors[:3])
+                )
         return None
