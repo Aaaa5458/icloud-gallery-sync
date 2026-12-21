@@ -487,3 +487,36 @@ def test_gallery_only_without_manifest_skips_upload_scan(tmp_path):
         stats = h.engine.sync_once()
         assert stats.uploaded == 0
         assert backend.upload_calls == []
+
+
+def test_plan_once_gallery_only_ignores_stale_local_rows(tmp_path):
+    """清单缺失/变窄时，旧版全目录扫描残留不能混进「待上传」统计。"""
+
+    from igsync.hashing import hash_file
+
+    backend = FakeBackend()
+    with make_harness(tmp_path, backend, gallery_only=True) as h:
+        good = write_file(h.upload / "Camera" / "IMG_1.JPG", b"in-gallery")
+        stale = write_file(h.upload / "Pictures" / "cache" / "icon.png", b"old-cache")
+        hashes = hash_file(stale)
+        h.state.insert_local(
+            path=str(stale),
+            size=stale.stat().st_size,
+            mtime_ns=stale.stat().st_mtime_ns,
+            hashes=hashes,
+            media_type="image",
+            origin="discovered",
+            now="2026-12-21T00:00:00+00:00",
+        )
+        manifest = tmp_path / "state" / "gallery_media.txt"
+
+        # 清单还没刷新出来时，绝不把历史残留算成待上传
+        plan = h.engine.plan_once()
+        assert plan.local_uploads == 0
+        row = h.state.get_local_by_path(str(stale))
+        assert row is not None and row.state == "missing"
+
+        # 清单恢复后，只统计清单内的系统相册文件
+        manifest.write_text(str(good) + "\n", encoding="utf-8")
+        plan = h.engine.plan_once()
+        assert plan.local_uploads == 1

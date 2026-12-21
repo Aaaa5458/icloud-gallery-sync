@@ -185,5 +185,10 @@ def test_cloud_page_renders_thumbnails():
 
     assert "/api/cloud/thumb?asset_id=" in APP_PAGE
     assert "cloud-thumb" in APP_PAGE
-    assert 'img.loading = "lazy"' in APP_PAGE
+    # 缩略图走 2 并发队列并带超时，避免 40 张并发打满本机服务和 iCloud 会话
+    assert "thumbQueue.push" in APP_PAGE
+    assert "thumbActive < 2" in APP_PAGE
+    assert "setTimeout(() => finish(true), 15000)" in APP_PAGE
+    assert 'call("/api/cloud?" + params, undefined, "GET", 20000)' in APP_PAGE
+    assert 'id="cloud-error"' in APP_PAGE
     assert "不下载原图" in APP_PAGE

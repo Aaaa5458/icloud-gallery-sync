@@ -18,8 +18,12 @@
 
 ## 当前状态
 
-0.3.22：
+0.3.23：
 
+- **待上传来源透明、云端不再无限加载（0.3.23）**：开启「仅上传系统相册内容」时，
+  待上传严格按当前系统相册清单统计并清理旧版全目录扫描残留，概览页与预览结果显示
+  上传来源（清单项数 / 目录数）；系统相册清单会排除回收站、未写完与应用缓存；
+  「云端」页读清单加超时、错误就地显示、缩略图 2 并发并带超时兜底，不再卡在「正在读取…」；
 - **横屏不白屏、同步时页面不卡（0.3.22）**：旋转屏幕不再重建页面；
   状态轮询与云端清单改走只读数据库，同步/预览占锁时也能实时刷新；
   预览进度明确标注「只读，不传输」；
@@ -182,7 +186,7 @@ igsync init --apple-id you@example.com --region cn
 ```
 
 也可以从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud_gallery_sync-0.3.22-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
+`icloud_gallery_sync-0.3.23-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
 得到的命令都是 `igsync`。
 
 `region` 可选 `auto` / `cn` / `global`。中国大陆账号请显式使用 `cn`。`auto` 只是沿用
@@ -241,7 +245,7 @@ igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
 ### 方式一：直接安装 App（推荐）
 
 从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud-gallery-sync-v0.3.22-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
+`icloud-gallery-sync-v0.3.23-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
 首次启动会引导你授权：
 
 - **所有文件访问**：读写手机相册目录（`/sdcard/DCIM`、`/sdcard/Pictures`）；

@@ -352,7 +352,8 @@ class LoginWebApp:
         db_path = Path(self.config.state_db_path)
         if db_path.exists():
             try:
-                state = State(db_path)
+                # 只读连接：后台同步/预览持写锁时，状态页轮询仍可立即返回
+                state = State(db_path, readonly=True)
                 try:
                     counts = state.counts()
                 finally:

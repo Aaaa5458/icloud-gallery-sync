@@ -86,8 +86,8 @@ def start(context=None):
 
     # 启动必打：证明真机跑的是这次构建的代码（而非旧缓存/旧 pyc）
     try:
-        from igsync import __version__ as _v
         import igsync as _ig
+        from igsync import __version__ as _v
         logger.info(
             "VERSION=%s ENGINE_PATH=%s", _v, getattr(_ig, "__file__", "?")
         )

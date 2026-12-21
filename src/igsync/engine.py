@@ -422,6 +422,25 @@ class Engine:
         stats.changed_local += 1
         self.log.debug("changed local file: %s", path)
 
+    def _gallery_manifest_paths(self) -> set[str]:
+        """读取当前系统相册清单里的路径集合；清单不存在视为空来源。"""
+
+        manifest = self.state_dir / "gallery_media.txt"
+        try:
+            lines = manifest.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return set()
+        paths: set[str] = set()
+        for raw in lines:
+            cleaned = raw.strip()
+            if not cleaned:
+                continue
+            path = Path(cleaned)
+            if self._is_internal_path(path):
+                continue
+            paths.add(str(path))
+        return paths
+
     def _scan_gallery_local(
         self,
         stats: SyncStats,
@@ -1107,10 +1126,19 @@ class Engine:
                 plan.remote_downloads += 1
                 plan.remote_download_bytes += item.size or 0
 
+        # 「仅上传系统相册内容」时，待上传必须严格来自当前相册清单；
+        # 旧版全目录扫描残留的 local_files 行不能再混进统计或后续上传。
+        allowed_paths = (
+            self._gallery_manifest_paths() if self.config.gallery_only else None
+        )
         remote_index = self._remote_fingerprint_index()
+        stale_ids: set[int] = set()
         for row in self.state.list_unsynced_local():
             if self._stop_requested():
                 break
+            if allowed_paths is not None and row.path not in allowed_paths:
+                stale_ids.add(row.id)
+                continue
             if row.sha256 is None or not self._candidate_ok(row):
                 continue
             hashes = row.content_hashes()
@@ -1134,6 +1162,20 @@ class Engine:
                 continue
             plan.local_uploads += 1
             plan.local_upload_bytes += row.size
+        # 清单外仍标 present 的已同步行也一并收敛，防止它们经其他路径被重传。
+        if allowed_paths is not None and not self._stop_requested():
+            for row in self.state.list_present_local():
+                if row.path in allowed_paths or self._is_internal_path(Path(row.path)):
+                    continue
+                stale_ids.add(row.id)
+            if stale_ids:
+                now = _utc_now(self.clock())
+                for local_id in stale_ids:
+                    self.state.mark_local_missing(local_id, now)
+                self.log.info(
+                    "仅相册模式：已将 %s 条不在系统相册清单中的旧本地记录标为失效",
+                    len(stale_ids),
+                )
         plan.available_bytes = self._available_download_bytes()
         if plan.remote_downloads:
             plan.space_ok = plan.remote_download_bytes <= max(

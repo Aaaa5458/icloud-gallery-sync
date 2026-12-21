@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import urllib.error
 import urllib.request
 
 import pytest
@@ -585,3 +586,81 @@ def test_rotation_keeps_webview_and_preview_label():
     assert 'configChanges="orientation|screenSize' in manifest
     assert "onConfigurationChanged" in java
     assert "预览中（只读，不传输）" in APP_PAGE
+
+
+def test_status_reports_upload_source(tmp_path):
+    """待上传 N 的来源（系统相册清单项数 / 上传目录数）要在界面可见。"""
+
+    from igsync.appui import APP_PAGE
+
+    config, path = _make_config(tmp_path)
+    app = AppWebApp(load_config(path), path)
+    manifest = tmp_path / "state" / "gallery_media.txt"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text("/sdcard/DCIM/Camera/1.jpg\n/sdcard/DCIM/Camera/2.jpg\n", encoding="utf-8")
+
+    src = app.status()["upload_source"]
+    assert src == {
+        "gallery_only": False,
+        "gallery_manifest_count": 2,
+        "upload_dir_count": 1,
+    }
+    updated = app.update_config({"gallery_only": True})
+    assert updated["upload_source"]["gallery_only"] is True
+    assert "上传来源" in APP_PAGE and "s-upload-source" in APP_PAGE
+
+
+def test_cloud_route_returns_json_error_instead_of_hanging(tmp_path, monkeypatch):
+    """/api/cloud 异常必须回传 JSON，否则前端 fetch 会一直停在加载中。"""
+
+    config, path = _make_config(tmp_path)
+    app = AppWebApp(load_config(path), path)
+
+    def boom(**kwargs):
+        raise RuntimeError("索引文件损坏")
+
+    monkeypatch.setattr(app, "cloud_list", boom)
+    server = AppWebServer(load_config(path), path, port=0)
+    server.app = app
+    server.start_background()
+    try:
+        port = server.httpd.server_address[1]
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/cloud?offset=0&limit=40",
+            headers={"Cookie": f"igsync_access={app.token}"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req, timeout=5)
+        assert exc.value.code == 500
+        body = json.loads(exc.value.read().decode("utf-8"))
+        assert "读取云端清单失败" in body["error"]
+    finally:
+        server.close()
+
+
+def test_webui_status_uses_readonly_state(tmp_path, monkeypatch):
+    from igsync import webui
+    from igsync.state import State
+
+    config, path = _make_config(tmp_path)
+    State(config.state_db_path).close()
+    seen = []
+    original = webui.State
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("readonly", False))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(webui, "State", spy)
+    webui.LoginWebApp(load_config(path), path).status()
+    assert seen and all(seen)
+
+
+def test_gallery_java_excludes_trashed_pending_and_cache():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    java = (root / "android/app/src/main/java/com/aaaa5458/icloudgallery/GalleryMedia.java").read_text(encoding="utf-8")
+    assert "IS_TRASHED" in java and "IS_PENDING" in java
+    assert "/android/data/" in java and "/.thumbnails/" in java
+    assert "seen.add(path)" in java

@@ -551,6 +551,20 @@ class AppWebApp(LoginWebApp):
             pass
         data["last_sync_at"] = last_sync
         data["remote_index"] = remote_index
+        # 上传来源透明化：让「待上传 N」能对应到明确的相册清单或目录数
+        manifest = Path(config.state_dir) / "gallery_media.txt"
+        try:
+            gallery_count = (
+                sum(1 for line in manifest.read_text(encoding="utf-8").splitlines() if line.strip())
+                if manifest.is_file() else 0
+            )
+        except OSError:
+            gallery_count = 0
+        data["upload_source"] = {
+            "gallery_only": bool(config.gallery_only),
+            "gallery_manifest_count": gallery_count,
+            "upload_dir_count": len(config.upload_dirs),
+        }
         data["selfcheck"] = self.self_check()
         return data
 
@@ -900,6 +914,9 @@ class _AppHandler(_Handler):
                 )
             except WebError as error:
                 self._json(400, {"error": str(error)})
+            except Exception as error:  # noqa: BLE001 - 必须回 JSON，否则页面会一直「加载中」
+                logger.exception("cloud list failed")
+                self._json(500, {"error": "读取云端清单失败：" + str(error)})
             return
         if parsed.path == "/api/cloud/thumb":
             if not self._authorized():
@@ -1447,6 +1464,9 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
       <span>上次同步 <b id="s-lastsync">从未</b></span>
       <span>当前任务 <b id="s-mode">空闲</b></span>
     </div>
+    <div class="stat-line" id="upload-source-line" hidden>
+      <span>上传来源 <b id="s-upload-source">—</b></span>
+    </div>
 
     <div id="progress" hidden>
       <div class="p-head"><span id="progress-text">准备中…</span>
@@ -1486,6 +1506,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
       <button type="button" class="chipbtn" data-type="video">视频</button>
     </div>
     <div class="field-note">这里显示 iCloud 照片图库的清单（来自最近一次同步索引）；缩略图按需加载并缓存，不下载原图。</div>
+    <p id="cloud-error" class="notice warn compact" hidden></p>
     <div id="cloud-list" class="cloud-list"></div>
     <div class="actions">
       <button type="button" class="grow" id="cloud-more" hidden>加载更多</button>
@@ -1786,18 +1807,29 @@ function fmtBytes(v) {
   while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
   return (i === 0 ? n.toFixed(0) : n.toFixed(1)) + " " + units[i];
 }
-async function call(path, body, method) {
+async function call(path, body, method, timeoutMs) {
   const m = method || (body === undefined ? "GET" : "POST");
-  const res = await fetch(path, {
-    method: m,
-    headers: body === undefined ? {} : {"Content-Type": "application/json"},
-    body: body === undefined ? undefined : JSON.stringify(body),
-    credentials: "same-origin",
-  });
-  let data = {};
-  try { data = await res.json(); } catch (e) { /* empty */ }
-  if (!res.ok) throw new Error(data.error || ("请求失败（" + res.status + "）"));
-  return data;
+  const limit = timeoutMs || 20000;
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), limit) : null;
+  try {
+    const res = await fetch(path, {
+      method: m,
+      headers: body === undefined ? {} : {"Content-Type": "application/json"},
+      body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: "same-origin",
+      signal: ctrl ? ctrl.signal : undefined,
+    });
+    let data = {};
+    try { data = await res.json(); } catch (e) { /* empty */ }
+    if (!res.ok) throw new Error(data.error || ("请求失败（" + res.status + "）"));
+    return data;
+  } catch (e) {
+    if (e && e.name === "AbortError") throw new Error("请求超时（" + Math.round(limit / 1000) + " 秒），请重试");
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 let logCursor = 0;
@@ -2046,6 +2078,15 @@ function renderStatus(d) {
 
   const modeNames = {idle:"空闲", plan:"扫描中", sync:"同步中", auto:"自动同步运行中"};
   $("s-mode").textContent = modeNames[d.mode] || d.mode;
+  const us = d.upload_source;
+  if (us) {
+    $("upload-source-line").hidden = false;
+    $("s-upload-source").textContent = us.gallery_only
+      ? ("仅系统相册（清单 " + us.gallery_manifest_count + " 项）")
+      : ("上传目录（" + us.upload_dir_count + " 个目录，可能含非相册缓存图）");
+  } else {
+    $("upload-source-line").hidden = true;
+  }
 
   const badge = $("mode-badge");
   if (d.last_error) { badge.textContent = "出错"; badge.className = "badge err"; }
@@ -2188,6 +2229,10 @@ function renderResult(d) {
       lines.push(row("目录剩余", fmtBytes(r.available_bytes) +
         (r.space_ok ? "" : "（空间不足）")));
     }
+    const src = d.upload_source;
+    if (src) lines.push(row("上传来源", src.gallery_only
+      ? ("仅系统相册清单 " + src.gallery_manifest_count + " 项")
+      : ("上传目录 " + src.upload_dir_count + " 个")));
     if (!r.space_ok) lines.push('<span class="k">空间不足，已跳过下载</span>');
   } else {
     lines.push('<span class="k">同步完成</span>');
@@ -2551,10 +2596,34 @@ document.querySelectorAll(".tab").forEach((tab) => {
   tab.addEventListener("click", () => showView(tab.dataset.view));
 });
 
-// ---- iCloud 内容清单（只读状态库，不下载文件） --------------------
+// ---- iCloud 内容清单（只读状态库 + 按需缩略图） --------------------
 const CLOUD_PAGE = 40;
 let cloudItems = [], cloudTotal = 0, cloudType = "all", cloudQuery = "";
-let cloudLoading = false;
+let cloudLoading = false, cloudError = "";
+
+// 缩略图串行队列：最多 2 个在途，避免一屏 40 个并发把本机服务和 iCloud 会话打满
+let thumbQueue = [], thumbActive = 0;
+function pumpThumbs() {
+  while (thumbActive < 2 && thumbQueue.length) {
+    const { img, url } = thumbQueue.shift();
+    if (!img.isConnected) continue;
+    thumbActive++;
+    let done = false;
+    const finish = (remove) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (remove) img.remove();
+      thumbActive--;
+      pumpThumbs();
+    };
+    // 单张缩略图超时也要释放槽位，否则一次卡住会拖死整页预览
+    const timer = setTimeout(() => finish(true), 15000);
+    img.onload = () => finish(false);
+    img.onerror = () => finish(true);
+    img.src = url;
+  }
+}
 
 function cloudDate(v) {
   if (!v) return "";
@@ -2567,6 +2636,9 @@ function cloudDate(v) {
 function renderCloud() {
   const list = $("cloud-list");
   list.textContent = "";
+  const errBox = $("cloud-error");
+  errBox.hidden = !cloudError;
+  errBox.textContent = cloudError ? ("读取云端清单失败：" + cloudError + "（点「刷新」重试）") : "";
   $("cloud-total").textContent = cloudTotal
     ? (cloudItems.length + " / " + cloudTotal) : (cloudLoading ? "…" : "0");
   if (!cloudItems.length) {
@@ -2574,6 +2646,7 @@ function renderCloud() {
     empty.className = "cloud-empty";
     const ready = statusData && statusData.remote_index && statusData.remote_index.initialized;
     empty.textContent = cloudLoading ? "正在读取云端清单…"
+      : cloudError ? "暂时没有可显示的云端内容，请点「刷新」重试"
       : (ready ? "没有符合条件的 iCloud 内容" : "还没有 iCloud 清单，请先登录并同步一次");
     list.appendChild(empty);
   }
@@ -2587,10 +2660,8 @@ function renderCloud() {
       const img = document.createElement("img");
       img.className = "cloud-thumb";
       img.alt = "";
-      img.loading = "lazy";
       img.decoding = "async";
-      img.src = "/api/cloud/thumb?asset_id=" + encodeURIComponent(item.asset_id);
-      img.addEventListener("error", () => img.remove());
+      thumbQueue.push({ img, url: "/api/cloud/thumb?asset_id=" + encodeURIComponent(item.asset_id) });
       ico.appendChild(img);
     }
     const main = document.createElement("div"); main.className = "cloud-main";
@@ -2608,11 +2679,14 @@ function renderCloud() {
     list.appendChild(row);
   }
   $("cloud-more").hidden = cloudItems.length >= cloudTotal || !cloudItems.length;
+  pumpThumbs();
 }
 
 async function loadCloud(reset) {
   if (cloudLoading) return;
   cloudLoading = true;
+  cloudError = "";
+  thumbQueue = [];
   if (reset) { cloudItems = []; cloudTotal = 0; }
   renderCloud();
   try {
@@ -2620,11 +2694,12 @@ async function loadCloud(reset) {
     const params = "offset=" + offset + "&limit=" + CLOUD_PAGE
       + "&type=" + encodeURIComponent(cloudType)
       + "&q=" + encodeURIComponent((cloudQuery || "").trim());
-    const d = await call("/api/cloud?" + params);
+    const d = await call("/api/cloud?" + params, undefined, "GET", 20000);
     cloudTotal = d.total || 0;
     if (reset) cloudItems = d.items || [];
     else cloudItems = cloudItems.concat(d.items || []);
   } catch (e) {
+    cloudError = e.message;
     msg("读取 iCloud 内容失败：" + e.message, "error");
   } finally {
     cloudLoading = false;
