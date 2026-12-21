@@ -537,7 +537,7 @@ class AppWebApp(LoginWebApp):
         }
         try:
             if Path(config.state_db_path).exists():
-                state = State(config.state_db_path)
+                state = State(config.state_db_path, readonly=True)
                 try:
                     last_sync = state.meta_get("last_sync_at")
                     remote_index = {
@@ -726,8 +726,13 @@ class AppWebApp(LoginWebApp):
             limit = max(1, min(100, int(limit)))
         except (TypeError, ValueError):
             limit = 40
+        if not Path(config.state_db_path).is_file():
+            return {
+                "items": [], "total": 0, "offset": offset, "limit": limit,
+                "media_type": kind, "query": query,
+            }
         try:
-            state = State(config.state_db_path)
+            state = State(config.state_db_path, readonly=True)
         except Exception as exc:  # noqa: BLE001
             raise WebError(f"无法读取云端索引：{exc}") from exc
         try:
@@ -1932,7 +1937,10 @@ function fmtRate(bps) {
 
 function renderProgress(d) {
   const pr = d.progress || {};
-  $("progress-text").textContent = PHASE_NAMES[pr.phase] || (modeNamesOf(d) || "运行中");
+  // 预览不传输任何文件，标题必须明确「只读」，避免误以为在下载/上传
+  $("progress-text").textContent = d.mode === "plan"
+    ? "预览中（只读，不传输）"
+    : (PHASE_NAMES[pr.phase] || (modeNamesOf(d) || "运行中"));
 
   // 计数优先，其次按字节
   let ratio = null;
@@ -1950,7 +1958,8 @@ function renderProgress(d) {
   if (ratio === null) { bar.style.width = "38%"; }
   else { bar.style.width = Math.max(2, Math.min(100, ratio * 100)).toFixed(1) + "%"; }
 
-  $("progress-file").textContent = pr.filename || "";
+  const stageHint = d.mode === "plan" && !pr.filename ? "正在扫描本地与 iCloud 索引…" : "";
+  $("progress-file").textContent = pr.filename || stageHint;
   $("progress-rate").textContent = fmtRate(pr.speed_bps);
 
   const retry = $("progress-retry");

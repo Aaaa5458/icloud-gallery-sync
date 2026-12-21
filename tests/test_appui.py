@@ -528,3 +528,60 @@ def test_android_gallery_manifest_bridge_wired():
     assert "MediaStore" in java and "listPaths" in java
     assert "refresh_gallery_manifest" in bridge
     assert "gallery_refresh=refresh_gallery_manifest" in bridge
+
+
+def test_readonly_state_reads_during_write_transaction(tmp_path):
+    """同步事务持锁时，云端清单/状态轮询用只读连接仍可读到已提交数据。"""
+
+
+    from igsync.state import State
+
+    config, _ = _make_config(tmp_path)
+    writer = State(config.state_db_path)
+    try:
+        writer.meta_set("last_sync_at", "2026-12-21T10:00:00+00:00")
+        # 模拟后台同步任务开启一个长时间写事务
+        writer.conn.execute("BEGIN IMMEDIATE")
+        writer.conn.execute("UPDATE meta SET value = '1' WHERE key = 'k'")
+        reader = State(config.state_db_path, readonly=True)
+        try:
+            assert reader.meta_get("last_sync_at") == "2026-12-21T10:00:00+00:00"
+            total, _ = reader.list_remote_assets_page()
+            assert total == 0
+        finally:
+            reader.close()
+    finally:
+        writer.conn.rollback()
+        writer.close()
+
+
+def test_cloud_list_uses_readonly_state(tmp_path, monkeypatch):
+    from igsync import appui
+    from igsync.state import State
+
+    config, path = _make_config(tmp_path)
+    State(config.state_db_path).close()  # 确保状态库存在
+    app = AppWebApp(load_config(path), path)
+    seen = []
+    original = appui.State
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("readonly", False))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(appui, "State", spy)
+    assert app.cloud_list()["total"] == 0
+    assert seen == [True]
+
+
+def test_rotation_keeps_webview_and_preview_label():
+    from pathlib import Path
+
+    from igsync.appui import APP_PAGE
+
+    root = Path(__file__).resolve().parents[1]
+    manifest = (root / "android/app/src/main/AndroidManifest.xml").read_text(encoding="utf-8")
+    java = (root / "android/app/src/main/java/com/aaaa5458/icloudgallery/MainActivity.java").read_text(encoding="utf-8")
+    assert 'configChanges="orientation|screenSize' in manifest
+    assert "onConfigurationChanged" in java
+    assert "预览中（只读，不传输）" in APP_PAGE

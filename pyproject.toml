@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "icloud-gallery-sync"
-version = "0.3.21"
+version = "0.3.22"
 description = "Bidirectional, deduplicated iCloud Photos library sync for Android/desktop folders."
 readme = "README.md"
 requires-python = ">=3.10"

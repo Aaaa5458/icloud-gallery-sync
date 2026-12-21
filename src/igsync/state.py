@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from .hashing import FileHashes
 from .models import RemoteAsset, RemoteResource
@@ -173,8 +174,22 @@ def _utc_iso(value: datetime | str | None) -> str | None:
 
 
 class State:
-    def __init__(self, path: str | os.PathLike[str]) -> None:
+    def __init__(
+        self, path: str | os.PathLike[str], *, readonly: bool = False
+    ) -> None:
         self.path = Path(path)
+        self.readonly = readonly
+        if readonly:
+            # 只读视图：绝不做 WAL / 建表 / user_version 等写操作。
+            # 同步或预览任务持有写事务时，网页端的状态轮询与云端清单读取
+            # 若还执行 PRAGMA journal_mode=WAL 会被写锁阻塞，表现为「正在读取
+            # 云端清单…」一直转、进度条不刷新。WAL 模式下只读连接能读到已提交
+            # 的最新数据，且与后台写事务并发不冲突。
+            self.conn = sqlite3.connect(
+                f"file:{quote(str(self.path))}?mode=ro", uri=True, timeout=10
+            )
+            self.conn.row_factory = sqlite3.Row
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.path), timeout=30)
         self.conn.row_factory = sqlite3.Row
@@ -192,7 +207,8 @@ class State:
 
     def close(self) -> None:
         try:
-            self.conn.commit()
+            if not self.readonly:
+                self.conn.commit()
         finally:
             self.conn.close()
 

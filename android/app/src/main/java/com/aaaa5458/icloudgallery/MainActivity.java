@@ -7,6 +7,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.content.res.Configuration;
 import android.os.Environment;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
@@ -301,6 +302,12 @@ public class MainActivity extends Activity {
         } else {
             updatePermissionText();
         }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        // 旋转屏幕时不重建 Activity / WebView，避免页面瞬间白屏或丢失当前视图。
+        super.onConfigurationChanged(newConfig);
     }
 
     @Override
