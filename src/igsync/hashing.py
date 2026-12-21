@@ -96,6 +96,24 @@ def fingerprint_variants(hashes: FileHashes) -> set[str]:
     return variants
 
 
+_HEX_FINGERPRINT_LENGTHS = frozenset({32, 40, 64})
+
+
+def fingerprint_is_specific_hash(value: str | None) -> bool:
+    """指纹是否是一个可解析的常见内容哈希（十六进制 md5/sha1/sha256）。
+
+    真实 iCloud 的 ``resOriginalFingerprint`` 多为不透明串，无法换算成
+    本地内容哈希。只有明确的十六进制哈希才有资格用来判定「内容不同」，
+    其余指纹只能作为未知值，交给文件名+大小等保守规则兜底。
+    """
+
+    normalized = normalize_fingerprint(value)
+    return (
+        len(normalized) in _HEX_FINGERPRINT_LENGTHS
+        and all(char in "0123456789abcdefABCDEF" for char in normalized)
+    )
+
+
 def fingerprint_matches(hashes: FileHashes, fingerprint: str | None) -> bool:
     normalized = normalize_fingerprint(fingerprint)
     if not normalized:

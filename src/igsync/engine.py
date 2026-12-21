@@ -30,6 +30,8 @@ from .config import Config
 from .errors import AuthRequiredError, BackendError
 from .hashing import (
     FileHashes,
+    fingerprint_is_specific_hash,
+    fingerprint_matches,
     fingerprint_variants,
     hash_file,
     normalize_fingerprint,
@@ -498,6 +500,40 @@ class Engine:
         # Stable, de-duplicated order.
         return list(dict.fromkeys(matches))
 
+    def _match_remote_by_filename_size(
+        self,
+        row: LocalFile,
+        hashes: FileHashes,
+    ) -> list[tuple[str, str]]:
+        """按「同名 + 同大小」匹配 iCloud 已有资源，兜底不透明指纹。
+
+        真实 iCloud 的 resOriginalFingerprint 往往是无法换算成本地哈希的
+        不透明串，只靠指纹比对会把 iCloud 里已有的照片再次上传。只有远端
+        指纹明确是十六进制内容哈希、且与本地哈希不同时才排除，避免把同名
+        同大小但内容不同的文件误判成同一张。
+        """
+
+        filename = Path(row.path).name
+        if not filename or not row.size:
+            return []
+        matches: list[tuple[str, str]] = []
+        for (
+            asset_id,
+            role,
+            fingerprint,
+            linked_sha256,
+        ) in self.state.remote_resources_by_filename_size(filename, row.size):
+            if linked_sha256 and linked_sha256 != hashes.sha256:
+                # 这个云端资产已经由另一个已知内容不同的本地文件链接过，
+                # 同名的另一个文件不能当作同一张。
+                continue
+            if fingerprint_is_specific_hash(fingerprint) and not fingerprint_matches(
+                hashes, fingerprint
+            ):
+                continue
+            matches.append((asset_id, role))
+        return list(dict.fromkeys(matches))
+
     # ---- remote -> local -------------------------------------------------
     def reconcile_remote(self) -> SyncStats:
         stats = SyncStats()
@@ -770,6 +806,21 @@ class Engine:
                 self.log.debug("local %s already exists in iCloud", row.path)
                 continue
 
+            by_name_size = self._match_remote_by_filename_size(row, hashes)
+            if by_name_size:
+                for asset_id, role in by_name_size:
+                    self.state.add_link(
+                        row.id, asset_id, role, "matched", row.sha256, now
+                    )
+                self.state.set_local_synced(row.id, row.sha256, now)
+                stats.matched += 1
+                self.log.info(
+                    "local %s already exists in iCloud (same name and size: %s)",
+                    row.path,
+                    by_name_size[0][0],
+                )
+                continue
+
             peers = self.state.find_synced_local_by_sha(row.sha256, exclude_id=row.id)
             peer_links = None
             for peer in peers:
@@ -953,6 +1004,9 @@ class Engine:
             if hashes is None:
                 continue
             if self._match_remote_by_local_hashes(hashes, remote_index):
+                plan.already_remote += 1
+                continue
+            if self._match_remote_by_filename_size(row, hashes):
                 plan.already_remote += 1
                 continue
             peer = None

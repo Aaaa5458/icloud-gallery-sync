@@ -18,8 +18,13 @@
 
 ## 当前状态
 
-0.3.17：
+0.3.18：
 
+- **上传前按同名同大小去重（0.3.18）**：iCloud 返回的资源指纹（`resOriginalFingerprint`）
+  往往是不透明串，无法直接与本地内容哈希比对，导致上传目录里与 iCloud 已有照片同名
+  同大小的文件仍被重新上传。上传前新增「文件名（忽略大小写）+ 字节数」匹配，命中后
+  直接建立链接并标记已同步，不再重复上传；若远端指纹或已链接内容明确不同则仍正常上传，
+  避免同名但不同内容的照片被误跳过；
 - **后台互传 + 通知栏实时进度（0.3.17）**：前台服务常驻并声明不随任务划掉退出，
   传输期间持有 CPU 唤醒锁（避免息屏后限速/挂起），划掉应用或锁屏后仍继续双向同步；
   通知栏实时显示「正在上传 7 / 234」「正在下载 12 / 50」、当前文件名、下载速度与进度条，
@@ -162,7 +167,7 @@ igsync init --apple-id you@example.com --region cn
 ```
 
 也可以从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud_gallery_sync-0.3.17-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
+`icloud_gallery_sync-0.3.18-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
 得到的命令都是 `igsync`。
 
 `region` 可选 `auto` / `cn` / `global`。中国大陆账号请显式使用 `cn`。`auto` 只是沿用
@@ -221,7 +226,7 @@ igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
 ### 方式一：直接安装 App（推荐）
 
 从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud-gallery-sync-v0.3.17-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
+`icloud-gallery-sync-v0.3.18-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
 首次启动会引导你授权：
 
 - **所有文件访问**：读写手机相册目录（`/sdcard/DCIM`、`/sdcard/Pictures`）；

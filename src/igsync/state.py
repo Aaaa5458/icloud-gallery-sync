@@ -71,6 +71,8 @@ CREATE TABLE IF NOT EXISTS remote_assets (
 );
 CREATE INDEX IF NOT EXISTS idx_remote_master ON remote_assets(master_id);
 CREATE INDEX IF NOT EXISTS idx_remote_present ON remote_assets(present);
+CREATE INDEX IF NOT EXISTS idx_remote_asset_name_size
+    ON remote_assets(filename COLLATE NOCASE, size);
 
 CREATE TABLE IF NOT EXISTS remote_resources (
     asset_id TEXT NOT NULL,
@@ -84,6 +86,8 @@ CREATE TABLE IF NOT EXISTS remote_resources (
     FOREIGN KEY (asset_id) REFERENCES remote_assets(asset_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_remote_resource_fp ON remote_resources(fingerprint);
+CREATE INDEX IF NOT EXISTS idx_remote_resource_name_size
+    ON remote_resources(filename COLLATE NOCASE, size);
 
 CREATE TABLE IF NOT EXISTS links (
     local_file_id INTEGER NOT NULL,
@@ -565,6 +569,58 @@ class State:
         ).fetchall()
         return [
             self._remote_from_row(row, self._resources_for_asset(row["asset_id"]))
+            for row in rows
+        ]
+
+    def remote_resources_by_filename_size(
+        self, filename: str, size: int
+    ) -> list[tuple[str, str, str | None, str | None]]:
+        """按「文件名（忽略大小写）+ 字节数」查找 iCloud 中已存在的资源。
+
+        真实 iCloud 的 resOriginalFingerprint 常是不透明串，不能直接和本地
+        内容哈希比对；上传前用这条查询做保守去重，避免把 iCloud 里已有的
+        照片重新上传一遍。资源表（含实况视频）与资产表都会查；同时带出
+        已链接本地文件的内容哈希，用来排除同名同大小但内容不同的资产。
+        """
+
+        rows = self.conn.execute(
+            """
+            SELECT rr.asset_id, rr.role, rr.fingerprint,
+                   (SELECT l.linked_sha256 FROM links l
+                    WHERE l.asset_id = rr.asset_id AND l.role = rr.role
+                    ORDER BY l.created_at DESC LIMIT 1) AS linked_sha256
+            FROM remote_resources rr
+            JOIN remote_assets ra ON ra.asset_id = rr.asset_id
+            WHERE ra.present = 1
+              AND rr.size = ?
+              AND rr.filename IS NOT NULL
+              AND rr.filename != ''
+              AND rr.filename = ? COLLATE NOCASE
+            UNION
+            SELECT ra.asset_id, 'primary', ra.fingerprint,
+                   (SELECT l.linked_sha256 FROM links l
+                    WHERE l.asset_id = ra.asset_id AND l.role = 'primary'
+                    ORDER BY l.created_at DESC LIMIT 1) AS linked_sha256
+            FROM remote_assets ra
+            WHERE ra.present = 1
+              AND ra.size = ?
+              AND ra.filename IS NOT NULL
+              AND ra.filename != ''
+              AND ra.filename = ? COLLATE NOCASE
+              AND NOT EXISTS (
+                  SELECT 1 FROM remote_resources rr2
+                  WHERE rr2.asset_id = ra.asset_id AND rr2.role = 'primary'
+              )
+            """,
+            (size, filename, size, filename),
+        ).fetchall()
+        return [
+            (
+                row["asset_id"],
+                row["role"],
+                row["fingerprint"],
+                row["linked_sha256"],
+            )
             for row in rows
         ]
 

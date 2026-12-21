@@ -1,4 +1,5 @@
 from igsync.hashing import (
+    fingerprint_is_specific_hash,
     fingerprint_matches,
     fingerprint_variants,
     hash_bytes,
@@ -16,6 +17,15 @@ def test_hash_and_fingerprint_variants():
     assert fingerprint_matches(hashes, f"sha256:{hashes.sha256.upper()}")
     assert fingerprint_matches(hashes, "opaque-value") is False
     assert normalize_fingerprint(' "SHA256:abc" ') == "abc"
+
+
+def test_fingerprint_is_specific_hash():
+    assert fingerprint_is_specific_hash("a" * 32)
+    assert fingerprint_is_specific_hash("A" * 40)
+    assert fingerprint_is_specific_hash("sha256:" + "b" * 64)
+    assert fingerprint_is_specific_hash("opaque-value") is False
+    assert fingerprint_is_specific_hash(None) is False
+    assert fingerprint_is_specific_hash("AdNhb3BhcXVlZmluZ2VycHJpbnQ=") is False
 
 
 def test_file_hash(tmp_path):

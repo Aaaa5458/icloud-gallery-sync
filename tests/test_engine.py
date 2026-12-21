@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -355,3 +355,88 @@ def test_ambiguous_upload_is_recovered_without_reupload(tmp_path):
         assert len(backend.present) == 1
         assert h.state.counts()["links"] == 1
         assert h.state.counts()["local_synced"] == 1
+
+
+def test_upload_skips_photo_already_in_icloud_by_name_and_size(tmp_path):
+    backend = FakeBackend()
+    old = datetime.now(timezone.utc) - timedelta(days=30)
+    data = b"existing-photo-bytes"
+    backend.add_remote(
+        data,
+        "IMG_9001.JPG",
+        fingerprint_mode="opaque",
+        asset_date=old,
+        added_date=old,
+    )
+    with make_harness(tmp_path, backend, download_since_days=1) as h:
+        local = write_file(h.upload / "IMG_9001.JPG", data)
+        stats = h.engine.sync_once()
+        assert stats.uploaded == 0
+        assert stats.matched == 1
+        assert backend.upload_calls == []
+        assert backend.download_calls == []
+        assert len(backend.present) == 1
+        assert h.state.counts()["local_synced"] == 1
+        assert h.state.counts()["links"] == 1
+        row = h.state.get_local_by_path(str(local))
+        assert row is not None
+        link = h.state.links_for_local(row.id)[0]
+        assert link.relation == "matched"
+
+
+def test_upload_not_skipped_when_hash_fingerprint_differs(tmp_path):
+    backend = FakeBackend()
+    old = datetime.now(timezone.utc) - timedelta(days=30)
+    backend.add_remote(
+        b"AAAA",
+        "IMG_9002.JPG",
+        fingerprint_mode="sha256",
+        asset_date=old,
+        added_date=old,
+    )
+    with make_harness(tmp_path, backend, download_since_days=1) as h:
+        write_file(h.upload / "IMG_9002.JPG", b"BBBB")
+        stats = h.engine.sync_once()
+        assert stats.uploaded == 1
+        assert backend.upload_calls
+        assert len(backend.present) == 2
+
+
+def test_upload_matches_name_and_size_case_insensitively_for_live_video(tmp_path):
+    backend = FakeBackend()
+    old = datetime.now(timezone.utc) - timedelta(days=30)
+    backend.add_remote(
+        b"still-bytes",
+        "IMG_9003.HEIC",
+        live_video=b"motion-bytes",
+        fingerprint_mode="opaque",
+        asset_date=old,
+        added_date=old,
+    )
+    with make_harness(tmp_path, backend, download_since_days=1) as h:
+        write_file(h.upload / "img_9003.mov", b"motion-bytes")
+        plan = h.engine.plan_once()
+        assert plan.local_uploads == 0
+        assert plan.already_remote == 1
+        stats = h.engine.sync_once()
+        assert stats.uploaded == 0
+        assert stats.matched == 1
+        assert backend.upload_calls == []
+        assert h.state.counts()["links"] == 1
+
+
+def test_upload_skips_name_size_match_when_linked_content_differs(tmp_path):
+    backend = FakeBackend()
+    backend.upload_fingerprint_mode = "opaque"
+    with make_harness(tmp_path, backend) as h:
+        write_file(h.upload / "IMG_7000.JPG", b"AAAA")
+        first = h.engine.sync_once()
+        assert first.uploaded == 1
+        assert len(backend.present) == 1
+
+        # Same name and size as the uploaded asset, but different content.
+        write_file(h.upload / "sub" / "IMG_7000.JPG", b"BBBB")
+        second = h.engine.sync_once()
+        assert second.uploaded == 1
+        assert len(backend.upload_calls) == 2
+        assert len(backend.present) == 2
