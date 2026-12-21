@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from .cloud_thumbs import get_cloud_thumb
 from .config import Config, load_config, save_config
 from .engine import Engine
 from .errors import AuthRequiredError, SyncError
@@ -761,6 +762,17 @@ class AppWebApp(LoginWebApp):
             "query": query,
         }
 
+    def cloud_thumb(self, asset_id: str) -> tuple[bytes, str] | None:
+        """云端条目的缩略图：命中本地缓存或按需拉取 iCloud 小图。"""
+
+        if not asset_id or len(asset_id) > 128:
+            return None
+        try:
+            return get_cloud_thumb(self.config, self.authenticated_api, asset_id)
+        except Exception as exc:  # noqa: BLE001 - 单张失败不影响清单浏览
+            logger.info("cloud thumb failed for %s: %s", asset_id, exc)
+            return None
+
     def _clear_last_error(self) -> None:
         """登录/验证码成功后清掉旧的缺票错误，避免状态页继续弹重新登录。"""
 
@@ -883,6 +895,20 @@ class _AppHandler(_Handler):
                 )
             except WebError as error:
                 self._json(400, {"error": str(error)})
+            return
+        if parsed.path == "/api/cloud/thumb":
+            if not self._authorized():
+                self._forbidden()
+                return
+            asset_id = parse_qs(parsed.query).get("asset_id", [""])[0].strip()
+            result = self.app.cloud_thumb(asset_id)
+            if result is None:
+                self._send(204, b"", "image/jpeg")
+                return
+            data, ctype = result
+            self._send(
+                200, data, ctype, extra={"Cache-Control": "private, max-age=604800"}
+            )
             return
         super().do_GET()
 
@@ -1190,9 +1216,12 @@ input[type=number] { font-variant-numeric:tabular-nums; }
 .cloud-list { margin-top:8px; }
 .cloud-item { display:flex; gap:10px; align-items:flex-start; padding:9px 0;
               border-bottom:1px solid var(--line); }
-.cloud-ico { flex:0 0 auto; width:38px; height:38px; border-radius:8px;
-             background:var(--line); display:flex; align-items:center;
-             justify-content:center; font-size:17px; color:var(--muted); }
+.cloud-ico { flex:0 0 auto; position:relative; overflow:hidden; width:44px;
+             height:44px; border-radius:8px; background:var(--line);
+             display:flex; align-items:center; justify-content:center;
+             font-size:17px; color:var(--muted); }
+.cloud-thumb { position:absolute; inset:0; width:100%; height:100%;
+               object-fit:cover; display:block; }
 .cloud-main { min-width:0; flex:1 1 auto; }
 .cloud-name { font-weight:600; word-break:break-all; }
 .cloud-sub { color:var(--muted); font-size:var(--fs-cap); margin-top:2px; }
@@ -1451,7 +1480,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
       <button type="button" class="chipbtn" data-type="image">照片</button>
       <button type="button" class="chipbtn" data-type="video">视频</button>
     </div>
-    <div class="field-note">这里显示 iCloud 照片图库的清单（来自最近一次同步索引），不下载文件。</div>
+    <div class="field-note">这里显示 iCloud 照片图库的清单（来自最近一次同步索引）；缩略图按需加载并缓存，不下载原图。</div>
     <div id="cloud-list" class="cloud-list"></div>
     <div class="actions">
       <button type="button" class="grow" id="cloud-more" hidden>加载更多</button>
@@ -2542,7 +2571,19 @@ function renderCloud() {
   for (const item of cloudItems) {
     const row = document.createElement("div"); row.className = "cloud-item";
     const ico = document.createElement("div"); ico.className = "cloud-ico";
-    ico.textContent = item.media_type === "video" ? "▶" : "▧";
+    const mark = document.createElement("span");
+    mark.textContent = item.media_type === "video" ? "▶" : "▧";
+    ico.appendChild(mark);
+    if (item.asset_id) {
+      const img = document.createElement("img");
+      img.className = "cloud-thumb";
+      img.alt = "";
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.src = "/api/cloud/thumb?asset_id=" + encodeURIComponent(item.asset_id);
+      img.addEventListener("error", () => img.remove());
+      ico.appendChild(img);
+    }
     const main = document.createElement("div"); main.className = "cloud-main";
     const name = document.createElement("div"); name.className = "cloud-name";
     name.textContent = item.filename || item.asset_id || "(未命名)";
