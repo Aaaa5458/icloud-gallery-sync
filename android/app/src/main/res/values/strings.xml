@@ -8,4 +8,15 @@
     <string name="notify_channel">同步服务</string>
     <string name="notify_title">相镜</string>
     <string name="notify_text">正在守护 iCloud 照片同步</string>
+    <string name="notify_auto_wait">自动同步运行中 · 等待新照片</string>
+    <string name="notify_error_waiting">上次同步出错，点击打开应用查看</string>
+    <string name="notify_upload_title">相镜 · 正在上传 %1$d / %2$d</string>
+    <string name="notify_download_title">相镜 · 正在下载 %1$d / %2$d</string>
+    <string name="notify_uploading">正在上传到 iCloud…</string>
+    <string name="notify_downloading">正在从 iCloud 下载…</string>
+    <string name="notify_scan_title">相镜 · 正在扫描 iCloud 清单</string>
+    <string name="notify_scanning">正在读取云端照片与视频清单…</string>
+    <string name="notify_verify_title">相镜 · 正在校验下载文件</string>
+    <string name="notify_verifying">正在校验文件内容…</string>
+    <string name="notify_preparing">准备中…</string>
 </resources>

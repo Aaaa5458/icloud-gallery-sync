@@ -397,3 +397,22 @@ def test_log_panel_scrolls_to_latest_when_opened():
     assert 'if (wanted === "view-logs")' in page
     assert "scrollLogsToLatest" in page
     assert "requestAnimationFrame(scrollLogsToLatest)" in page
+
+
+def test_android_service_updates_notification_progress():
+    """前台服务承载真实进度通知、传输期唤醒锁，并声明不随任务划掉退出。"""
+
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    service = (root / "android/app/src/main/java/com/aaaa5458/icloudgallery/SyncService.java").read_text(encoding="utf-8")
+    manifest = (root / "android/app/src/main/AndroidManifest.xml").read_text(encoding="utf-8")
+    strings = (root / "android/app/src/main/res/values/strings.xml").read_text(encoding="utf-8")
+
+    assert "notification_state" in service
+    assert "setProgress" in service
+    assert "PARTIAL_WAKE_LOCK" in service
+    assert "FOREGROUND_SERVICE_IMMEDIATE" in service
+    assert "notify_upload_title" in service and "notify_download_title" in service
+    assert "notify_upload_title" in strings and "notify_download_title" in strings
+    assert 'android:stopWithTask="false"' in manifest

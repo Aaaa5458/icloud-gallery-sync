@@ -196,3 +196,88 @@ def test_progress_never_raises_from_engine(tmp_path) -> None:
 
     with make_harness(tmp_path, FakeBackend(), progress=Exploding()) as h:
         h.engine.plan_once()  # must not raise
+
+
+def test_download_marks_done_and_keeps_download_phase_until_bytes_arrive(tmp_path) -> None:
+    """下载中保持 download 阶段，拿到文件后才 verify，结束时 done=True。"""
+
+    from conftest import make_harness
+    from fake_backend import FakeBackend
+
+    backend = FakeBackend()
+    backend.add_remote(b"remote-photo-bytes", "IMG_1000.JPG")
+    collector = Collector()
+    with make_harness(tmp_path, backend, progress=collector.reporter) as h:
+        h.engine.sync_once()
+
+    events = collector.events
+    download_events = [e for e in events if e["phase"] == "download"]
+    assert download_events and download_events[0].get("total") == 1
+    assert not download_events[0].get("done")
+    verify_events = [e for e in events if e["phase"] == "verify" and not e.get("done")]
+    assert verify_events, "下载完成后应有校验阶段"
+    assert any(e["phase"] == "download" and e.get("done") for e in events)
+
+
+def test_upload_reports_done_when_finished(tmp_path) -> None:
+    from conftest import make_harness, write_file
+    from fake_backend import FakeBackend
+
+    collector = Collector()
+    with make_harness(tmp_path, FakeBackend(), progress=collector.reporter) as h:
+        write_file(h.upload / "done.jpg", b"upload-bytes")
+        h.engine.sync_once()
+
+    upload_events = [e for e in collector.events if e["phase"] == "upload"]
+    assert upload_events
+    assert any(e.get("done") for e in upload_events)
+    assert any(e.get("current") == e.get("total") for e in upload_events if e.get("total"))
+
+
+def test_notification_state_is_compact_json(tmp_path, monkeypatch) -> None:
+    """安卓通知栏轮询的紧凑状态字段齐全，且无服务时返回 {}。"""
+
+    import importlib.util
+    import json
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "android/app/src/main/python/igsync_app.py"
+    )
+    spec = importlib.util.spec_from_file_location("igsync_app_notify", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    class _App:
+        def status(self):
+            return {
+                "busy": True,
+                "mode": "auto",
+                "last_error": None,
+                "progress": {
+                    "phase": "upload",
+                    "done": False,
+                    "current": 7,
+                    "total": 234,
+                    "filename": "IMG_0001.JPG",
+                    "bytes_done": 0,
+                    "bytes_total": 0,
+                    "speed_bps": 0,
+                },
+            }
+
+    class _Server:
+        app = _App()
+
+    monkeypatch.setattr(mod, "_server", _Server())
+    data = json.loads(mod.notification_state())
+    assert data["busy"] is True
+    assert data["mode"] == "auto"
+    assert data["phase"] == "upload"
+    assert data["current"] == 7 and data["total"] == 234
+    assert data["filename"] == "IMG_0001.JPG"
+    assert data["done"] is False
+
+    monkeypatch.setattr(mod, "_server", None)
+    assert mod.notification_state() == "{}"

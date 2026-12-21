@@ -18,8 +18,12 @@
 
 ## 当前状态
 
-0.3.16：
+0.3.17：
 
+- **后台互传 + 通知栏实时进度（0.3.17）**：前台服务常驻并声明不随任务划掉退出，
+  传输期间持有 CPU 唤醒锁（避免息屏后限速/挂起），划掉应用或锁屏后仍继续双向同步；
+  通知栏实时显示「正在上传 7 / 234」「正在下载 12 / 50」、当前文件名、下载速度与进度条，
+  空闲时显示守护 / 自动同步等待状态，点击通知回到应用；
 - **动图/GIF 不再误算成视频（0.3.16）**：媒体类型优先看原始资源的真实 UTI 与扩展名，
   `com.compuserve.gif`（动图）、DNG（ProRAW）、AVIF、WebP、TIFF 等 pyicloud 白名单外
   的格式不再回落成 `movie` 被计入视频；实况照片仍算照片，真正的视频仍算视频；
@@ -158,7 +162,7 @@ igsync init --apple-id you@example.com --region cn
 ```
 
 也可以从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud_gallery_sync-0.3.16-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
+`icloud_gallery_sync-0.3.17-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
 得到的命令都是 `igsync`。
 
 `region` 可选 `auto` / `cn` / `global`。中国大陆账号请显式使用 `cn`。`auto` 只是沿用
@@ -217,7 +221,7 @@ igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
 ### 方式一：直接安装 App（推荐）
 
 从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud-gallery-sync-v0.3.16-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
+`icloud-gallery-sync-v0.3.17-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
 首次启动会引导你授权：
 
 - **所有文件访问**：读写手机相册目录（`/sdcard/DCIM`、`/sdcard/Pictures`）；

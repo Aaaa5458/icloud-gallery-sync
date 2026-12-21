@@ -587,6 +587,14 @@ class Engine:
                 self.log.warning("Media scan failed: %s", exc)
         if stats.has_activity():
             self.log.info("remote reconcile: %s", stats.summary())
+        self._report(
+            phase="download",
+            current=total_pending,
+            total=total_pending,
+            bytes_done=total_bytes,
+            bytes_total=total_bytes,
+            done=True,
+        )
         return stats
 
     def _download_resource(
@@ -600,11 +608,13 @@ class Engine:
         self.temp_dir.mkdir(parents=True, exist_ok=True)
         suffix = Path(item.filename).suffix if item.filename else ".part"
         temp_path = self.temp_dir / f"igsync-{uuid.uuid4().hex}{suffix}"
-        self._report(phase="verify", filename=item.filename)
         try:
             self.backend.download(item.asset_id, item.resource_key, temp_path)
             if not temp_path.is_file():
                 raise BackendError("backend did not create a download file")
+            # 下载传输期间保持 download 阶段；拿到完整文件后再切到校验
+            # （此前一进函数就报 verify，通知栏/状态页会把下载中显示成校验中）。
+            self._report(phase="verify", filename=item.filename)
             size = temp_path.stat().st_size
             if item.size is not None and size != item.size:
                 self.log.warning(
@@ -725,7 +735,7 @@ class Engine:
         remote_index = self._remote_fingerprint_index()
         pending = self.state.list_unsynced_local()
         if not pending:
-            self._report(phase="upload", current=0, total=0)
+            self._report(phase="upload", current=0, total=0, done=True)
             return stats
         now_dt = _utc_dt(self.clock())
         now = now_dt.isoformat()
@@ -858,6 +868,13 @@ class Engine:
                 )
         if stats.has_activity():
             self.log.info("local reconcile: %s", stats.summary())
+        # 标记上传阶段结束，状态页/通知栏才能从「上传中」回到守护态
+        self._report(
+            phase="upload",
+            current=total_pending,
+            total=total_pending,
+            done=True,
+        )
         return stats
 
     def _find_ambiguous_upload(self, row: LocalFile) -> RemoteAsset | None:

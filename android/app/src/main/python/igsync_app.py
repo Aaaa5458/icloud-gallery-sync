@@ -346,3 +346,38 @@ def status_json() -> str:
     if _server is None:
         return "{}"
     return json.dumps(_server.app.status(), ensure_ascii=False, default=str)
+
+
+def notification_state() -> str:
+    """Compact status polled by SyncService to refresh the notification shade.
+
+    Kept small and side-effect free: it only reads the in-memory job status.
+    """
+    if _server is None:
+        return "{}"
+    try:
+        status = _server.app.status()
+        progress = status.get("progress") or {}
+
+        def _int(value):
+            try:
+                return int(value or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        payload = {
+            "busy": bool(status.get("busy")),
+            "mode": status.get("mode") or "idle",
+            "phase": progress.get("phase") or "",
+            "done": bool(progress.get("done")),
+            "current": _int(progress.get("current")),
+            "total": _int(progress.get("total")),
+            "filename": progress.get("filename") or "",
+            "bytes_done": _int(progress.get("bytes_done")),
+            "bytes_total": _int(progress.get("bytes_total")),
+            "speed_bps": progress.get("speed_bps") or 0,
+            "last_error": status.get("last_error") or "",
+        }
+        return json.dumps(payload, ensure_ascii=False)
+    except Exception:  # noqa: BLE001 - notification is advisory only
+        return "{}"
