@@ -18,8 +18,11 @@
 
 ## 当前状态
 
-0.3.26：
+0.3.27：
 
+- **数据完整性加固（0.3.27）**：状态库引入逐级 `schema` 迁移（迁移前自动快照、失败回滚、
+  拒绝高版本库）；上传前写入意图日志，崩溃窗口可自动找回刚创建的 iCloud 资产、不重复
+  上传；记录 `dev/ino` 与内容哈希，本地文件重命名/移动（含复制后删原件）不再触发重传；
 - **修复启动白屏（0.3.26）**：权限已授予时权限页→Dashboard 过渡会让 WebView
   保持不可见，启动后只剩空白；现已在过渡前无条件显示目标视图；
 - **应用美化与动效（0.3.25）**：品牌色板与浅/深色主题自适应，权限引导页图标与层次优化；
@@ -259,7 +262,7 @@ igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
 ### 方式一：直接安装 App（推荐）
 
 从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud-gallery-sync-v0.3.26-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
+`icloud-gallery-sync-v0.3.27-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
 首次启动会引导你授权：
 
 - **所有文件访问**：读写手机相册目录（`/sdcard/DCIM`、`/sdcard/Pictures`）；
@@ -318,6 +321,7 @@ Termux 下可用 `termux-media-scan`。个别机型仍需等待系统扫描或�
 | `android_media_scan` | `true` | 是否尝试执行 `termux-media-scan` 或 `am` 广播 |
 | `media_scan_command` | `null` | 自定义扫描命令列表；支持 `{file}` 或 `{files}` 占位符 |
 | `max_upload_attempts` | `5` | 单个文件上传失败最大重试次数，之后等文件内容变化才重试 |
+| `strict_upload_recovery` | `false` | 上传结果未知且无法确认时：`false` 保守重传；`true` 跳过并提示人工确认 |
 | `log_level` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
 
 ## 去重与同步规则

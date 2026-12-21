@@ -100,6 +100,9 @@ class Config:
     android_media_scan: bool = True
     media_scan_command: list[str] | None = None
     max_upload_attempts: int = 5
+    # 崩溃恢复保守策略：上传结果未知且无法从云端确认时，默认重传；
+    # 开启后改为跳过并提示人工确认，宁可漏传也不产生重复资产。
+    strict_upload_recovery: bool = False
     auto_sync: bool = False
     # 自动同步子开关（#3）：约束越严越省电，手动「同步一次」可无视仅充电
     auto_wifi_only: bool = False
@@ -148,6 +151,8 @@ class Config:
             raise ConfigError("max_upload_attempts must be at least 1")
         if not isinstance(self.gallery_only, bool):
             raise ConfigError("gallery_only must be true or false")
+        if not isinstance(self.strict_upload_recovery, bool):
+            raise ConfigError("strict_upload_recovery must be true or false")
         if not isinstance(self.auto_sync, bool):
             raise ConfigError("auto_sync must be true or false")
         if not isinstance(self.auto_wifi_only, bool):

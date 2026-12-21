@@ -47,6 +47,9 @@ from .state import LocalFile, PendingRemoteResource, State
 
 logger = logging.getLogger(__name__)
 
+# 「上传中」意图超过该时长仍未落库，视为上次进程中断后的结果未知。
+UPLOAD_INTENT_STALE_SECONDS = 15 * 60
+
 
 class CloudBackend(Protocol):
     def current_cursor(self) -> str | None: ...
@@ -364,7 +367,41 @@ class Engine:
             return
         row = self.state.get_local_by_path(str(path))
         settled = now_epoch - stat.st_mtime >= self.config.settle_seconds
+        dev = stat.st_dev
+        ino = stat.st_ino or None
         if row is None:
+            # 同一文件系统对象（dev, ino）换了路径：系统相册里改名/移动，
+            # 直接迁移旧行，保留链接与同步状态，避免重复上传。
+            renamed = self._find_renamed_row(stat, str(path))
+            if renamed is not None:
+                if (
+                    renamed.size == stat.st_size
+                    and renamed.mtime_ns == stat.st_mtime_ns
+                    and renamed.sha256
+                ):
+                    self.state.relocate_local(
+                        renamed.id,
+                        path=str(path),
+                        dev=dev,
+                        ino=ino,
+                        size=stat.st_size,
+                        mtime_ns=stat.st_mtime_ns,
+                        now=now,
+                    )
+                    self.log.debug("renamed local file: %s -> %s", renamed.path, path)
+                    return
+                if not settled:
+                    return
+                try:
+                    hashes = hash_file(path)
+                except OSError as exc:
+                    self.log.warning("Cannot hash %s: %s", path, exc)
+                    stats.errors += 1
+                    return
+                self._relocate_existing_row(
+                    renamed, path, stat, hashes, media_type, now, stats
+                )
+                return
             if not settled:
                 return
             try:
@@ -372,6 +409,26 @@ class Engine:
             except OSError as exc:
                 self.log.warning("Cannot hash %s: %s", path, exc)
                 stats.errors += 1
+                return
+            # 复制到新路径后删除原件（inode 已变）：按已同步内容复用旧行。
+            moved_by_content = self._find_content_move_candidate(
+                hashes.sha256, str(path)
+            )
+            if moved_by_content is not None:
+                self.state.relocate_local(
+                    moved_by_content.id,
+                    path=str(path),
+                    dev=dev,
+                    ino=ino,
+                    size=stat.st_size,
+                    mtime_ns=stat.st_mtime_ns,
+                    now=now,
+                )
+                self.log.debug(
+                    "moved local file by content: %s -> %s",
+                    moved_by_content.path,
+                    path,
+                )
                 return
             self.state.insert_local(
                 path=str(path),
@@ -381,6 +438,8 @@ class Engine:
                 media_type=media_type,
                 origin="discovered",
                 now=now,
+                dev=dev,
+                ino=ino,
             )
             stats.new_local += 1
             self.log.debug("new local file: %s", path)
@@ -409,7 +468,7 @@ class Engine:
         if row.sha256 == hashes.sha256:
             # Metadata/mtime-only churn: refresh the cheap fields
             # without throwing away an upload backoff.
-            self.state.touch_local(row.id, now)
+            self.state.touch_local(row.id, now, dev=dev, ino=ino)
             return
         self.state.update_local_content(
             row.id,
@@ -418,9 +477,71 @@ class Engine:
             hashes=hashes,
             media_type=media_type,
             now=now,
+            dev=dev,
+            ino=ino,
         )
         stats.changed_local += 1
         self.log.debug("changed local file: %s", path)
+
+    def _find_renamed_row(self, stat: os.stat_result, new_path: str) -> LocalFile | None:
+        if not getattr(stat, "st_ino", 0):
+            return None
+        for row in self.state.find_local_by_dev_ino(stat.st_dev, stat.st_ino):
+            if row.path == new_path:
+                continue
+            if Path(row.path).exists():
+                continue
+            return row
+        return None
+
+    def _find_content_move_candidate(
+        self, sha256: str, new_path: str
+    ) -> LocalFile | None:
+        for row in self.state.candidates_for_move_by_sha(sha256):
+            if row.path == new_path:
+                continue
+            if Path(row.path).exists():
+                continue
+            return row
+        return None
+
+    def _relocate_existing_row(
+        self,
+        row: LocalFile,
+        path: Path,
+        stat: os.stat_result,
+        hashes: FileHashes,
+        media_type: str | None,
+        now: str,
+        stats: SyncStats,
+    ) -> None:
+        dev = stat.st_dev
+        ino = stat.st_ino or None
+        self.state.relocate_local(
+            row.id,
+            path=str(path),
+            dev=dev,
+            ino=ino,
+            size=stat.st_size,
+            mtime_ns=stat.st_mtime_ns,
+            now=now,
+        )
+        if row.sha256 != hashes.sha256:
+            # 改名同时改了内容：沿用同一行但按新内容重新上传。
+            self.state.update_local_content(
+                row.id,
+                size=stat.st_size,
+                mtime_ns=stat.st_mtime_ns,
+                hashes=hashes,
+                media_type=media_type,
+                now=now,
+                dev=dev,
+                ino=ino,
+            )
+            stats.changed_local += 1
+            self.log.debug("renamed and changed local file: %s -> %s", row.path, path)
+        else:
+            self.log.debug("renamed local file: %s -> %s", row.path, path)
 
     def _gallery_manifest_paths(self) -> set[str]:
         """读取当前系统相册清单里的路径集合；清单不存在视为空来源。"""
@@ -647,12 +768,91 @@ class Engine:
             matches.append((asset_id, role))
         return list(dict.fromkeys(matches))
 
+    def _upload_intent_index(self) -> dict[tuple[str, int], list[LocalFile]]:
+        index: dict[tuple[str, int], list[LocalFile]] = {}
+        for row in self.state.list_upload_intents():
+            if not row.sha256 or not row.size:
+                continue
+            if row.upload_state == "uploading":
+                started = _parse_iso(row.upload_started_at)
+                if started is not None:
+                    age = self.clock() - started.timestamp()
+                    if age < 0 or age > 86400 * 2:
+                        # 太久以前的意图不再自动认领，走 reconcile_local 的保守恢复
+                        continue
+            if not self._candidate_ok(row):
+                continue
+            name = Path(row.path).name.lower()
+            index.setdefault((name, row.size), []).append(row)
+        return index
+
+    def _claim_upload_intent(
+        self,
+        item: PendingRemoteResource,
+        intents: dict[tuple[str, int], list[LocalFile]],
+        now: str,
+    ) -> bool:
+        """远端出现的新资产正好对应本地未落库的上传意图：直接建链接，不下载。"""
+
+        if item.role != "primary" or item.size is None:
+            return False
+        names = {
+            name.lower()
+            for name in (item.filename, item.asset_filename)
+            if name
+        }
+        if not names:
+            return False
+        added = _parse_iso(item.added_date) or _parse_iso(item.asset_date)
+        for name in names:
+            for row in intents.get((name, item.size), []):
+                if row.upload_state == "uploading" and row.upload_started_at:
+                    reference = _parse_iso(row.upload_started_at)
+                else:
+                    reference = _parse_iso(row.updated_at)
+                if reference is not None and added is not None:
+                    earliest = reference - timedelta(minutes=10)
+                    latest = reference + timedelta(days=1)
+                    if not (earliest <= added <= latest):
+                        continue
+                relation = "uploaded" if row.upload_state == "uploaded_pending" else "recovered"
+                self.state.add_link(
+                    row.id, item.asset_id, item.role, relation, row.sha256, now
+                )
+                self.state.set_local_synced(row.id, row.sha256 or "", now)
+                self.log.info(
+                    "linked upload intent %s to remote %s (%s)",
+                    row.path,
+                    item.asset_id,
+                    relation,
+                )
+                return True
+        return False
+
     # ---- remote -> local -------------------------------------------------
     def reconcile_remote(self) -> SyncStats:
         stats = SyncStats()
         all_pending = self.state.pending_remote_resources()
         if not all_pending:
             return stats
+        now = _utc_now(self.clock())
+        # 先把「上传中 / 等待云端索引」的本地意图与远端新资产认领对齐，
+        # 避免把刚上传成功的文件再完整下载一遍（也不受下载过滤影响）。
+        intents = self._upload_intent_index()
+        if intents:
+            claimed: set[tuple[str, str]] = set()
+            for item in all_pending:
+                if self._claim_upload_intent(item, intents, now):
+                    stats.matched += 1
+                    claimed.add((item.asset_id, item.role))
+            if claimed:
+                all_pending = [
+                    item
+                    for item in all_pending
+                    if (item.asset_id, item.role) not in claimed
+                ]
+                if not all_pending:
+                    return stats
         cutoff = self._download_cutoff()
         pending = [item for item in all_pending if self._download_allowed(item, cutoff)]
         stats.skipped += len(all_pending) - len(pending)
@@ -666,7 +866,6 @@ class Engine:
             self._warn_space(needed, free)
             return stats
 
-        now = _utc_now(self.clock())
         local_index = self._local_variant_index()
         scan_paths: list[Path] = []
 
@@ -918,6 +1117,48 @@ class Engine:
                     self.state.mark_local_missing(row.id, now)
                 continue
 
+            if row.upload_state == "uploading":
+                started = _parse_iso(row.upload_started_at) or _parse_iso(row.updated_at)
+                if (
+                    started is not None
+                    and (now_dt - started).total_seconds()
+                    < UPLOAD_INTENT_STALE_SECONDS
+                ):
+                    # 可能仍在另一处上传中（或刚崩溃不久），稍后再判定结果。
+                    stats.skipped += 1
+                    continue
+                recovered = self._find_ambiguous_upload(row, reference=started)
+                if recovered is not None:
+                    self.state.add_link(
+                        row.id,
+                        recovered.asset_id,
+                        "primary",
+                        "recovered",
+                        row.sha256,
+                        now,
+                    )
+                    self.state.set_local_synced(row.id, row.sha256, now)
+                    stats.matched += 1
+                    self.log.info(
+                        "previous upload of %s was found in iCloud as %s",
+                        row.path,
+                        recovered.asset_id,
+                    )
+                    continue
+                if self.config.strict_upload_recovery:
+                    stats.skipped += 1
+                    self.log.warning(
+                        "上传结果未知且无法确认：%s（strict_upload_recovery 已开启，"
+                        "跳过等待人工确认，避免重复上传）",
+                        row.path,
+                    )
+                    continue
+                self.log.warning(
+                    "上传结果未知且无法确认：%s，将按默认策略重新上传（可开启 "
+                    "strict_upload_recovery 改为跳过）",
+                    row.path,
+                )
+
             matches = self._match_remote_by_local_hashes(hashes, remote_index)
             if matches:
                 for asset_id, role in matches:
@@ -993,9 +1234,15 @@ class Engine:
                     stats.skipped += 1
                     continue
 
+            # 先落「上传中」意图，再发请求：若在 iCloud 已创建资产后进程被杀，
+            # 下一轮能据此恢复链接而不是再上传一份。
+            self.state.mark_upload_started(row.id, row.sha256, now)
             try:
                 result = self.backend.upload(str(path))
-            except AuthRequiredError:
+            except AuthRequiredError as exc:
+                self.state.record_upload_failure(
+                    row.id, error=str(exc), now=now, retry_at=None
+                )
                 raise
             except Exception as exc:  # noqa: BLE001 - retry this file later
                 attempts = row.upload_attempts + 1
@@ -1051,8 +1298,10 @@ class Engine:
         )
         return stats
 
-    def _find_ambiguous_upload(self, row: LocalFile) -> RemoteAsset | None:
-        failed_at = _parse_iso(row.updated_at)
+    def _find_ambiguous_upload(
+        self, row: LocalFile, *, reference: datetime | None = None
+    ) -> RemoteAsset | None:
+        failed_at = reference or _parse_iso(row.updated_at)
         if failed_at is None:
             return None
         candidates = self.state.remote_assets_by_filename_size(

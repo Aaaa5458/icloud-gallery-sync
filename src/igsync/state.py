@@ -13,19 +13,23 @@ next scan.
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from .errors import StateError
 from .hashing import FileHashes
 from .models import RemoteAsset, RemoteResource
 
-SCHEMA_VERSION = 1
+logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -38,6 +42,8 @@ CREATE TABLE IF NOT EXISTS local_files (
     path TEXT NOT NULL UNIQUE,
     size INTEGER NOT NULL,
     mtime_ns INTEGER,
+    dev INTEGER,
+    ino INTEGER,
     sha256 TEXT,
     md5 TEXT,
     sha1 TEXT,
@@ -46,6 +52,7 @@ CREATE TABLE IF NOT EXISTS local_files (
     origin TEXT,
     synced_sha256 TEXT,
     upload_state TEXT,
+    upload_started_at TEXT,
     upload_attempts INTEGER NOT NULL DEFAULT 0,
     next_retry_at TEXT,
     last_error TEXT,
@@ -56,6 +63,7 @@ CREATE TABLE IF NOT EXISTS local_files (
 CREATE INDEX IF NOT EXISTS idx_local_sha ON local_files(sha256);
 CREATE INDEX IF NOT EXISTS idx_local_synced_sha ON local_files(synced_sha256);
 CREATE INDEX IF NOT EXISTS idx_local_state ON local_files(state);
+CREATE INDEX IF NOT EXISTS idx_local_dev_ino ON local_files(dev, ino);
 
 CREATE TABLE IF NOT EXISTS remote_assets (
     asset_id TEXT PRIMARY KEY,
@@ -107,6 +115,33 @@ CREATE INDEX IF NOT EXISTS idx_links_local ON links(local_file_id);
 """
 
 
+def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
+    """v1 → v2：记录文件身份 (dev, ino) 与上传意图时间。
+
+    SQLite 的 ADD COLUMN 是常数时间元数据操作；用 PRAGMA table_info
+    检查列是否存在，保证重复执行或手工修复过的库也能迁移。
+    """
+
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(local_files)")}
+    additions = (
+        ("dev", "INTEGER"),
+        ("ino", "INTEGER"),
+        ("upload_started_at", "TEXT"),
+    )
+    for name, decl in additions:
+        if name not in columns:
+            conn.execute(f"ALTER TABLE local_files ADD COLUMN {name} {decl}")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_local_dev_ino ON local_files(dev, ino)"
+    )
+
+
+# 目标版本号 -> 迁移函数（从 version-1 升级到 version）
+MIGRATIONS: dict[int, Callable[[sqlite3.Connection], None]] = {
+    2: _migrate_v1_to_v2,
+}
+
+
 @dataclass
 class LocalFile:
     id: int
@@ -128,6 +163,9 @@ class LocalFile:
     last_seen: str | None
     updated_at: str
     hashes: FileHashes | None = None
+    dev: int | None = None
+    ino: int | None = None
+    upload_started_at: str | None = None
 
     def content_hashes(self) -> FileHashes | None:
         if self.hashes is not None:
@@ -196,14 +234,82 @@ class State:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
-        self.conn.executescript(SCHEMA)
-        self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        try:
+            self._init_schema()
+        except Exception:
+            self.conn.close()
+            raise
         self.conn.commit()
         # 状态库含文件哈希与资产清单，必须 owner-only（WAL 附属文件一并收）
         from .security import harden_file
 
         for suffix in ("", "-wal", "-shm", "-journal"):
             harden_file(str(self.path) + suffix)
+
+    def _init_schema(self) -> None:
+        """新建库或按版本逐级迁移；迁移前保留一份只读快照。"""
+
+        conn = self.conn
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        has_tables = (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'local_files'"
+            ).fetchone()
+            is not None
+        )
+        if not has_tables:
+            conn.executescript(SCHEMA)
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            return
+        if version == 0:
+            # 历史遗留库：建表时还没写 user_version，按 v1 处理。
+            version = 1
+        if version > SCHEMA_VERSION:
+            raise StateError(
+                f"状态库版本 {version} 高于当前程序支持的 {SCHEMA_VERSION}，"
+                "请升级 igsync 后再打开，避免损坏数据"
+            )
+        if version < SCHEMA_VERSION:
+            backup = self._backup_before_migration(version)
+            for target in range(version + 1, SCHEMA_VERSION + 1):
+                migrate = MIGRATIONS.get(target)
+                if migrate is None:
+                    raise StateError(f"缺少状态库迁移步骤：v{target - 1} → v{target}")
+                conn.commit()
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    migrate(conn)
+                    conn.execute(f"PRAGMA user_version = {target}")
+                    conn.commit()
+                except Exception as exc:
+                    conn.rollback()
+                    raise StateError(
+                        f"状态库迁移到 v{target} 失败，已回滚"
+                        f"（备份：{backup or '未生成'}）：{exc}"
+                    ) from exc
+        # 幂等补齐索引/缺失表，也让只读之外的新库结构保持一致。
+        conn.executescript(SCHEMA)
+
+    def _backup_before_migration(self, version: int) -> Path | None:
+        target = self.path.with_name(f"{self.path.name}.bak-v{version}")
+        try:
+            if target.exists():
+                target.unlink()
+            self.conn.commit()
+            self.conn.execute("VACUUM INTO ?", (str(target),))
+            from .security import harden_file
+
+            harden_file(str(target))
+            return target
+        except (OSError, sqlite3.Error) as exc:
+            logger.warning("状态库迁移前备份失败，继续执行迁移：%s", exc)
+            try:
+                if target.exists():
+                    target.unlink()
+            except OSError:
+                pass
+            return None
 
     def close(self) -> None:
         try:
@@ -240,6 +346,12 @@ class State:
     # ---- local files --------------------------------------------------
     @staticmethod
     def _local_from_row(row: sqlite3.Row) -> LocalFile:
+        keys = row.keys()
+
+        def col(name: str) -> Any:
+            # 只读连接可能打开尚未迁移的 v1 库；新列缺失时按 NULL 处理。
+            return row[name] if name in keys else None
+
         hashes = None
         if row["sha256"] and row["md5"] and row["sha1"]:
             hashes = FileHashes(row["sha256"], row["md5"], row["sha1"])
@@ -263,6 +375,9 @@ class State:
             last_seen=row["last_seen"],
             updated_at=row["updated_at"],
             hashes=hashes,
+            dev=col("dev"),
+            ino=col("ino"),
+            upload_started_at=col("upload_started_at"),
         )
 
     def get_local(self, local_id: int) -> LocalFile | None:
@@ -285,19 +400,23 @@ class State:
         media_type: str | None,
         origin: str,
         now: str,
+        dev: int | None = None,
+        ino: int | None = None,
     ) -> int:
         with self.conn:
             cursor = self.conn.execute(
                 """
                 INSERT INTO local_files
-                    (path, size, mtime_ns, sha256, md5, sha1, media_type, state, origin,
-                     first_seen, last_seen, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'present', ?, ?, ?, ?)
+                    (path, size, mtime_ns, dev, ino, sha256, md5, sha1, media_type,
+                     state, origin, first_seen, last_seen, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'present', ?, ?, ?, ?)
                 """,
                 (
                     str(path),
                     size,
                     mtime_ns,
+                    dev,
+                    ino,
                     hashes.sha256,
                     hashes.md5,
                     hashes.sha1,
@@ -319,21 +438,27 @@ class State:
         hashes: FileHashes,
         media_type: str | None,
         now: str,
+        dev: int | None = None,
+        ino: int | None = None,
     ) -> None:
         with self.conn:
             self.conn.execute(
                 """
                 UPDATE local_files SET
-                    size = ?, mtime_ns = ?, sha256 = ?, md5 = ?, sha1 = ?,
+                    size = ?, mtime_ns = ?, dev = COALESCE(?, dev), ino = COALESCE(?, ino),
+                    sha256 = ?, md5 = ?, sha1 = ?,
                     media_type = ?, state = 'present', origin = COALESCE(origin, 'discovered'),
                     last_seen = ?, updated_at = ?,
                     upload_state = NULL, upload_attempts = 0,
+                    upload_started_at = NULL,
                     next_retry_at = NULL, last_error = NULL
                 WHERE id = ?
                 """,
                 (
                     size,
                     mtime_ns,
+                    dev,
+                    ino,
                     hashes.sha256,
                     hashes.md5,
                     hashes.sha1,
@@ -344,11 +469,47 @@ class State:
                 ),
             )
 
-    def touch_local(self, local_id: int, now: str) -> None:
+    def touch_local(
+        self,
+        local_id: int,
+        now: str,
+        *,
+        dev: int | None = None,
+        ino: int | None = None,
+    ) -> None:
         with self.conn:
             self.conn.execute(
-                "UPDATE local_files SET last_seen = ?, updated_at = ? WHERE id = ?",
-                (now, now, local_id),
+                """
+                UPDATE local_files SET
+                    last_seen = ?, updated_at = ?,
+                    dev = COALESCE(?, dev), ino = COALESCE(?, ino)
+                WHERE id = ?
+                """,
+                (now, now, dev, ino, local_id),
+            )
+
+    def relocate_local(
+        self,
+        local_id: int,
+        *,
+        path: str,
+        dev: int | None,
+        ino: int | None,
+        size: int,
+        mtime_ns: int | None,
+        now: str,
+    ) -> None:
+        """文件被重命名/移动：保留行 id、链接与同步状态，只换路径。"""
+
+        with self.conn:
+            self.conn.execute(
+                """
+                UPDATE local_files SET
+                    path = ?, state = 'present', dev = ?, ino = ?,
+                    size = ?, mtime_ns = ?, last_seen = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (str(path), dev, ino, size, mtime_ns, now, now, local_id),
             )
 
     def mark_local_present(self, local_id: int, now: str) -> None:
@@ -377,10 +538,26 @@ class State:
                 """
                 UPDATE local_files SET
                     synced_sha256 = ?, upload_state = NULL, upload_attempts = 0,
-                    next_retry_at = NULL, last_error = NULL, updated_at = ?
+                    upload_started_at = NULL, next_retry_at = NULL,
+                    last_error = NULL, updated_at = ?
                 WHERE id = ?
                 """,
                 (sha256, now, local_id),
+            )
+
+    def mark_upload_started(self, local_id: int, sha256: str, now: str) -> None:
+        """上传调用前的意图日志：崩溃后据此恢复，避免重复上传。"""
+
+        with self.conn:
+            self.conn.execute(
+                """
+                UPDATE local_files SET
+                    upload_state = 'uploading', upload_started_at = ?,
+                    next_retry_at = NULL, last_error = NULL,
+                    updated_at = ?
+                WHERE id = ? AND sha256 = ?
+                """,
+                (now, now, local_id, sha256),
             )
 
     def mark_upload_pending(self, local_id: int, sha256: str, now: str) -> None:
@@ -389,8 +566,8 @@ class State:
                 """
                 UPDATE local_files SET
                     synced_sha256 = ?, upload_state = 'uploaded_pending',
-                    upload_attempts = 0, next_retry_at = NULL, last_error = NULL,
-                    updated_at = ?
+                    upload_attempts = 0, upload_started_at = NULL,
+                    next_retry_at = NULL, last_error = NULL, updated_at = ?
                 WHERE id = ?
                 """,
                 (sha256, now, local_id),
@@ -405,11 +582,50 @@ class State:
                 UPDATE local_files SET
                     upload_state = 'failed',
                     upload_attempts = upload_attempts + 1,
+                    upload_started_at = NULL,
                     last_error = ?, next_retry_at = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (error[:2000], retry_at, now, local_id),
             )
+
+    def list_upload_intents(self) -> list[LocalFile]:
+        """处于「上传中」或「已接受待云端索引」的本地行。"""
+
+        rows = self.conn.execute(
+            """
+            SELECT * FROM local_files
+            WHERE state = 'present' AND upload_state IN ('uploading', 'uploaded_pending')
+            ORDER BY path
+            """
+        ).fetchall()
+        return [self._local_from_row(row) for row in rows]
+
+    def find_local_by_dev_ino(self, dev: int, ino: int) -> list[LocalFile]:
+        """按文件系统身份查找历史行（用于识别重命名）。"""
+
+        rows = self.conn.execute(
+            """
+            SELECT * FROM local_files
+            WHERE dev = ? AND ino = ?
+            ORDER BY updated_at DESC, id DESC
+            """,
+            (dev, ino),
+        ).fetchall()
+        return [self._local_from_row(row) for row in rows]
+
+    def candidates_for_move_by_sha(self, sha256: str) -> list[LocalFile]:
+        """复制后删除原件（inode 改变）时，按已同步内容找回可复用的旧行。"""
+
+        rows = self.conn.execute(
+            """
+            SELECT * FROM local_files
+            WHERE sha256 = ? AND synced_sha256 = ?
+            ORDER BY updated_at DESC, id DESC
+            """,
+            (sha256, sha256),
+        ).fetchall()
+        return [self._local_from_row(row) for row in rows]
 
     def list_present_local(self) -> list[LocalFile]:
         rows = self.conn.execute(

@@ -520,3 +520,172 @@ def test_plan_once_gallery_only_ignores_stale_local_rows(tmp_path):
         manifest.write_text(str(good) + "\n", encoding="utf-8")
         plan = h.engine.plan_once()
         assert plan.local_uploads == 1
+
+
+def test_rename_local_file_does_not_reupload_with_opaque_fingerprint(tmp_path):
+    backend = FakeBackend()
+    backend.upload_fingerprint_mode = "opaque"
+    with make_harness(tmp_path, backend) as h:
+        old = write_file(h.upload / "OLD.JPG", b"rename-me")
+        first = h.engine.sync_once()
+        assert first.uploaded == 1
+        row = h.state.get_local_by_path(str(old))
+        assert row is not None and row.dev is not None and row.ino is not None
+
+        new = old.rename(h.upload / "NEW.JPG")
+        stats = h.engine.sync_once()
+        assert stats.uploaded == 0
+        assert backend.upload_calls == [str(old)]
+        assert len(backend.present) == 1
+        assert h.state.counts()["links"] == 1
+        assert h.state.counts()["local_present"] == 1
+        rows = h.state.list_present_local()
+        assert [r.path for r in rows] == [str(new)]
+        assert rows[0].id == row.id
+
+
+def test_rename_with_changed_content_uploads_new_version(tmp_path):
+    backend = FakeBackend()
+    backend.upload_fingerprint_mode = "opaque"
+    with make_harness(tmp_path, backend) as h:
+        old = write_file(h.upload / "A.JPG", b"first-version")
+        h.engine.sync_once()
+        new = old.rename(h.upload / "B.JPG")
+        new.write_bytes(b"second-version-longer")
+        stats = h.engine.sync_once()
+        assert stats.uploaded == 1
+        assert len(backend.present) == 2
+        try:
+            assert not old.exists()
+            assert h.state.get_local_by_path(str(old)) is None
+            row = h.state.get_local_by_path(str(new))
+            assert row is not None and row.sha256 == row.synced_sha256
+        finally:
+            # nothing to clean: harness owns tmp_path
+            pass
+
+
+def test_copy_then_delete_original_reuses_existing_links(tmp_path):
+    backend = FakeBackend()
+    backend.upload_fingerprint_mode = "opaque"
+    with make_harness(tmp_path, backend) as h:
+        old = write_file(h.upload / "OLD.JPG", b"move-by-copy")
+        h.engine.sync_once()
+        row = h.state.get_local_by_path(str(old))
+        assert row is not None
+        new = h.upload / "NEW.JPG"
+        new.write_bytes(old.read_bytes())
+        old.unlink()
+        stats = h.engine.sync_once()
+        assert stats.uploaded == 0
+        assert backend.upload_calls == [str(old)]
+        assert len(backend.present) == 1
+        assert h.state.counts()["links"] == 1
+        present = h.state.list_present_local()
+        assert [r.path for r in present] == [str(new)]
+        assert present[0].id == row.id
+        assert h.state.counts()["local_missing"] == 0
+
+
+def test_upload_intent_survives_crash_and_relinks_without_reupload(tmp_path):
+    backend = FakeBackend()
+    backend.upload_fingerprint_mode = "opaque"
+    with make_harness(tmp_path, backend) as h:
+        local = write_file(h.upload / "CRASH.JPG", b"crash-window")
+        h.engine.scan_local()
+        row = h.state.get_local_by_path(str(local))
+        assert row is not None
+        h.state.mark_upload_started(
+            row.id, row.sha256, datetime.now(timezone.utc).isoformat()
+        )
+        # iCloud 已创建资产，但进程在写 links 之前被杀
+        result = backend.upload(str(local))
+        assert result.asset_id
+        assert len(backend.present) == 1
+
+        stats = h.engine.sync_once()
+        assert stats.uploaded == 0
+        assert stats.matched == 1
+        assert backend.upload_calls == [str(local)]
+        assert len(backend.present) == 1
+        assert h.state.counts()["links"] == 1
+        refreshed = h.state.get_local_by_path(str(local))
+        assert refreshed is not None
+        assert refreshed.upload_state is None
+        assert refreshed.sha256 == refreshed.synced_sha256
+
+
+def test_stale_upload_intent_recovers_via_reconcile_local(tmp_path):
+    clock = MutableClock()
+    backend = FakeBackend(
+        now_fn=lambda: datetime.fromtimestamp(clock(), tz=timezone.utc)
+    )
+    backend.upload_fingerprint_mode = "opaque"
+    with make_harness(tmp_path, backend, clock=clock) as h:
+        local = write_file(h.upload / "STALE.JPG", b"stale-intent")
+        os.utime(local, (clock() - 1, clock() - 1))
+        h.engine.scan_local()
+        row = h.state.get_local_by_path(str(local))
+        assert row is not None
+        started = datetime.fromtimestamp(clock(), tz=timezone.utc)
+        h.state.mark_upload_started(row.id, row.sha256, started.isoformat())
+        result = backend.upload(str(local))
+        assert result.asset is not None
+        h.state.upsert_remote(result.asset, started.isoformat())
+
+        clock.advance(16 * 60)
+        stats = h.engine.reconcile_local()
+        assert stats.uploaded == 0
+        assert stats.matched == 1
+        assert backend.upload_calls == [str(local)]
+        assert h.state.counts()["links"] == 1
+
+
+def test_fresh_upload_intent_is_skipped_until_stale(tmp_path):
+    clock = MutableClock()
+    backend = FakeBackend(
+        now_fn=lambda: datetime.fromtimestamp(clock(), tz=timezone.utc)
+    )
+    with make_harness(tmp_path, backend, clock=clock) as h:
+        local = write_file(h.upload / "FRESH.JPG", b"fresh-intent")
+        os.utime(local, (clock() - 1, clock() - 1))
+        h.engine.scan_local()
+        row = h.state.get_local_by_path(str(local))
+        assert row is not None
+        started = datetime.fromtimestamp(clock(), tz=timezone.utc)
+        h.state.mark_upload_started(row.id, row.sha256, started.isoformat())
+
+        stats = h.engine.reconcile_local()
+        assert stats.uploaded == 0
+        assert stats.skipped == 1
+        assert backend.upload_calls == []
+
+        clock.advance(16 * 60)
+        stats = h.engine.reconcile_local()
+        assert stats.uploaded == 1
+        assert backend.upload_calls == [str(local)]
+
+
+def test_strict_upload_recovery_skips_unconfirmed_upload(tmp_path):
+    clock = MutableClock()
+    backend = FakeBackend(
+        now_fn=lambda: datetime.fromtimestamp(clock(), tz=timezone.utc)
+    )
+    with make_harness(
+        tmp_path, backend, clock=clock, strict_upload_recovery=True
+    ) as h:
+        local = write_file(h.upload / "STRICT.JPG", b"strict-recovery")
+        os.utime(local, (clock() - 1, clock() - 1))
+        h.engine.scan_local()
+        row = h.state.get_local_by_path(str(local))
+        assert row is not None
+        started = datetime.fromtimestamp(clock(), tz=timezone.utc)
+        h.state.mark_upload_started(row.id, row.sha256, started.isoformat())
+
+        clock.advance(16 * 60)
+        stats = h.engine.reconcile_local()
+        assert stats.uploaded == 0
+        assert stats.skipped == 1
+        assert backend.upload_calls == []
+        current = h.state.get_local_by_path(str(local))
+        assert current is not None and current.upload_state == "uploading"

@@ -15,3 +15,7 @@ class BackendError(SyncError):
 
 class LockError(SyncError):
     """Another sync process is already running."""
+
+
+class StateError(SyncError):
+    """The state database is unreadable or has an incompatible schema version."""
