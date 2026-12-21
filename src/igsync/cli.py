@@ -250,16 +250,29 @@ def _build_runtime(config: Config) -> tuple[State, Engine]:
 
 
 def _print_stats(stats: SyncStats) -> None:
+    extra = ""
+    if stats.matched_by_name_size:
+        extra += f"（其中按同名同大小判定 {stats.matched_by_name_size}，可能误判）"
     print(
         "完成: "
         f"下载 {stats.downloaded}，上传 {stats.uploaded}，"
-        f"已存在/去重 {stats.matched}，"
+        f"已存在/去重 {stats.matched}{extra}，"
         f"iCloud 列出 {stats.remote_listed}，iCloud 变化 {stats.remote_changed}，"
         f"iCloud 删除 {stats.remote_deleted}，"
         f"本地新文件 {stats.new_local}，本地变化 {stats.changed_local}，"
         f"待确认上传 {stats.upload_pending}，"
         f"暂缓下载 {stats.deferred_downloads}，错误 {stats.errors}"
     )
+    if stats.suspected_duplicates:
+        print(
+            f"严格去重模式：{stats.suspected_duplicates} 个文件与云端同名同大小但"
+            "无法确认内容一致，已继续上传（如确认重复可切回 balanced）"
+        )
+    if stats.deferred_downloads:
+        print(
+            f"提示: 有 {stats.deferred_downloads} 个 iCloud 文件因保留空间不足或"
+            "单文件过大暂缓下载；释放空间或缩小下载范围后重新运行即可继续。"
+        )
 
 
 def _cmd_sync(args: argparse.Namespace) -> int:
@@ -309,6 +322,18 @@ def _cmd_plan(args: argparse.Namespace) -> int:
                 f"  已确认本地已有: {plan.already_local} 个 iCloud 资源；"
                 f"已确认 iCloud 已有: {plan.already_remote} 个本地文件"
             )
+            if plan.matched_by_name_size:
+                print(
+                    f"  其中按同名同大小判定: {plan.matched_by_name_size} 个"
+                    "（指纹不透明时的兜底，可能误判）"
+                )
+            if plan.suspected_duplicates:
+                print(
+                    f"  严格去重模式疑似重复: {plan.suspected_duplicates} 个"
+                    "（无法确认内容一致，将按待上传处理）"
+                )
+            if plan.upload_pending:
+                print(f"  待云端确认的上传: {plan.upload_pending} 个")
             if plan.filtered_out:
                 print(f"  被下载筛选跳过: {plan.filtered_out} 个 iCloud 资源")
             if plan.available_bytes is not None:

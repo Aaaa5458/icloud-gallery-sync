@@ -7,6 +7,7 @@ login page. The login/2FA flow is shared with :mod:`igsync.webui`.
 
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 import shutil
@@ -463,6 +464,7 @@ class AppWebApp(LoginWebApp):
             "mirror_dir": config.mirror_dir,
             "upload_dirs": list(config.upload_dirs),
             "gallery_only": bool(config.gallery_only),
+            "dedupe_mode": config.dedupe_mode,
             "download_media_types": list(config.download_media_types),
             "download_since_days": config.download_since_days,
             "recent_days": config.recent_days,
@@ -662,6 +664,11 @@ class AppWebApp(LoginWebApp):
             config.upload_dirs = [line.strip() for line in lines if line.strip()]
         if "gallery_only" in data:
             config.gallery_only = bool(data["gallery_only"])
+        if "dedupe_mode" in data:
+            mode = str(data["dedupe_mode"]).strip().lower()
+            if mode not in {"balanced", "strict"}:
+                raise WebError("去重策略只能是 balanced 或 strict。")
+            config.dedupe_mode = mode
         if "download_media_types" in data:
             raw = data["download_media_types"]
             if not isinstance(raw, list):
@@ -859,25 +866,22 @@ class _AppHandler(_Handler):
 
     # GET / and /api/logs are handled here; everything else falls through.
     def do_GET(self) -> None:  # noqa: N802
+        if not self._host_allowed():
+            self._send(403, b"<h1>403</h1>", "text/html; charset=utf-8")
+            return
         parsed = urlsplit(self.path)
         if parsed.path in {"/", "/index.html"}:
             token = parse_qs(parsed.query).get("t", [None])[0]
-            if token == self.app.token:
+            if token is not None and hmac.compare_digest(str(token), self.app.token):
                 self._send(
                     302,
                     b"",
                     "text/plain; charset=utf-8",
-                    extra={
-                        "Location": "/",
-                        "Set-Cookie": "igsync_access="
-                        + self.app.token
-                        + "; HttpOnly; SameSite=Strict; Path=/",
-                    },
+                    extra={"Location": "/", **self._cookie_headers()},
                 )
                 return
-            if not self._authorized():
-                self._forbidden()
-                return
+            # 首跳用地址栏 fragment 携带令牌（浏览器不会发给服务器），
+            # 由前端 POST /api/session 换取 HttpOnly Cookie。
             self._send(200, APP_PAGE.encode("utf-8"), "text/html; charset=utf-8")
             return
         if parsed.path == "/api/logs":
@@ -943,6 +947,12 @@ class _AppHandler(_Handler):
         super().do_GET()
 
     def do_POST(self) -> None:  # noqa: N802
+        if not self._host_allowed():
+            self._json(403, {"error": "Host 不在允许列表"})
+            return
+        if not self._origin_allowed():
+            self._json(403, {"error": "跨站请求被拒绝"})
+            return
         path = urlsplit(self.path).path
         mine = {
             "/api/config",
@@ -1033,7 +1043,7 @@ class AppWebServer:
 
     @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/?t={self.app.token}"
+        return f"http://127.0.0.1:{self.port}/#t={self.app.token}"
 
     def serve_forever(self) -> None:
         self.httpd = ThreadingHTTPServer(("127.0.0.1", self.port), _AppHandler)
@@ -1577,6 +1587,14 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
     </div>
     <p id="scope-warn" class="field-note bad" hidden></p>
 
+    <label>去重策略
+      <select id="cfg-dedupe">
+        <option value="balanced">均衡（同名同大小自动判为已有）</option>
+        <option value="strict">严格（无法确认内容一致时仍上传）</option>
+      </select>
+    </label>
+    <div class="field-note" id="dedupe-note">均衡模式用「文件名 + 字节数」兜底不透明指纹；严格模式只在指纹/哈希一致时判重，预览会列出疑似重复数量。</div>
+
     <div class="row" style="margin-top:4px">
       <div>
         <label>最近天数（可自定义）
@@ -1836,6 +1854,21 @@ function fmtBytes(v) {
   let n = Number(v), units = ["B","KiB","MiB","GiB","TiB"], i = 0;
   while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
   return (i === 0 ? n.toFixed(0) : n.toFixed(1)) + " " + units[i];
+}
+async function bootstrapAccessToken() {
+  const match = /(?:^#|&)t=([^&]+)/.exec(location.hash || "");
+  if (!match) return false;
+  const token = decodeURIComponent(match[1]);
+  try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+  try {
+    const res = await fetch("/api/session", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "X-Token": token},
+      body: JSON.stringify({token}),
+      credentials: "same-origin",
+    });
+    return res.ok;
+  } catch (e) { return false; }
 }
 async function call(path, body, method, timeoutMs) {
   const m = method || (body === undefined ? "GET" : "POST");
@@ -2194,6 +2227,7 @@ function renderStatus(d) {
     $("cfg-wifi-only").checked = !!cfg.auto_wifi_only;
     $("cfg-charging-only").checked = !!cfg.auto_charging_only;
     $("cfg-interval").value = String(cfg.auto_interval_hours || 24);
+    $("cfg-dedupe").value = cfg.dedupe_mode || "balanced";
     const types = cfg.download_media_types || [];
     const since = cfg.download_since_days;
     let scope = "all";
@@ -2254,6 +2288,13 @@ function renderResult(d) {
     lines.push(row("待下载", r.remote_downloads + " 个 · 约 " + fmtBytes(r.remote_download_bytes)));
     lines.push(row("待上传", r.local_uploads + " 个 · 约 " + fmtBytes(r.local_upload_bytes)));
     lines.push(row("本地已有", r.already_local) + " · 云端已有 " + r.already_remote);
+    if (r.matched_by_name_size) {
+      lines.push(row("同名同大小去重", r.matched_by_name_size) + "（按文件名+字节数判定，可能误判）");
+    }
+    if (r.suspected_duplicates) {
+      lines.push(row("严格去重疑似重复", r.suspected_duplicates) + "（未自动跳过，确认后会重新上传）");
+    }
+    if (r.upload_pending) lines.push(row("待确认上传", r.upload_pending));
     if (r.filtered_out) lines.push(row("范围筛选跳过", r.filtered_out));
     if (r.available_bytes !== null && r.available_bytes !== undefined) {
       lines.push(row("目录剩余", fmtBytes(r.available_bytes) +
@@ -2270,6 +2311,12 @@ function renderResult(d) {
     lines.push(row("云端变化", r.remote_changed) + " · 删除 " + r.remote_deleted);
     lines.push(row("本地新文件", r.new_local) + " · 变化 " + r.changed_local);
     lines.push(row("待确认", r.upload_pending) + " · 暂缓下载 " + r.deferred_downloads);
+    if (r.matched_by_name_size) {
+      lines.push(row("同名同大小去重", r.matched_by_name_size) + "（按文件名+字节数判定，可能误判）");
+    }
+    if (r.suspected_duplicates) {
+      lines.push(row("严格模式疑似重复", r.suspected_duplicates) + "（已继续上传）");
+    }
     lines.push(row("失败", r.errors) + (r.errors ? "（可展开日志查看）" : ""));
     if (r.elapsed !== undefined && r.elapsed !== null) {
       lines.push(row("耗时", r.elapsed) + (r.finished_at ? " · " + r.finished_at : ""));
@@ -2392,6 +2439,7 @@ function collectConfigPayload() {
     mirror_dir: $("cfg-mirror").value.trim(),
     upload_dirs: $("cfg-uploads").value,
     gallery_only: $("cfg-gallery").checked,
+    dedupe_mode: $("cfg-dedupe").value || "balanced",
     download_media_types: types,
     recent_days: recentDays,
     download_since_days: since,
@@ -2890,7 +2938,7 @@ $("cfg-mirror").addEventListener("input", () => {
   applyScopeLinkage();
   scheduleAutoSave();
 });
-["cfg-auto", "cfg-wifi-only", "cfg-charging-only", "cfg-interval"].forEach(id => {
+["cfg-auto", "cfg-wifi-only", "cfg-charging-only", "cfg-interval", "cfg-dedupe"].forEach(id => {
   $(id).addEventListener("change", () => scheduleAutoSave());
 });
 
@@ -3203,8 +3251,11 @@ $("btn-clearlog").addEventListener("click", () => {
   logRaw = [];
 });
 
-refresh();
-setInterval(refresh, 3000);
+(async () => {
+  await bootstrapAccessToken();
+  refresh();
+  setInterval(refresh, 3000);
+})();
 </script>
 </body>
 </html>

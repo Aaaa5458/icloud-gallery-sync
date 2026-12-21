@@ -573,6 +573,35 @@ class State:
                 (sha256, now, local_id),
             )
 
+    def expire_stale_upload_pending(
+        self, cutoff: str, now: str
+    ) -> int:
+        """待云端确认超过时限仍未认领：清掉已同步标记，回退为重新上传。"""
+
+        with self.conn:
+            cursor = self.conn.execute(
+                """
+                UPDATE local_files SET
+                    synced_sha256 = NULL, upload_state = NULL,
+                    upload_attempts = 0, upload_started_at = NULL,
+                    next_retry_at = NULL, last_error = NULL, updated_at = ?
+                WHERE state = 'present'
+                  AND upload_state = 'uploaded_pending'
+                  AND updated_at <= ?
+                """,
+                (now, cutoff),
+            )
+            return int(cursor.rowcount or 0)
+
+    def count_upload_pending(self) -> int:
+        row = self.conn.execute(
+            """
+            SELECT COUNT(*) AS n FROM local_files
+            WHERE state = 'present' AND upload_state = 'uploaded_pending'
+            """
+        ).fetchone()
+        return int(row["n"]) if row is not None else 0
+
     def record_upload_failure(
         self, local_id: int, *, error: str, now: str, retry_at: str | None
     ) -> None:
@@ -855,6 +884,24 @@ class State:
                 row["linked_sha256"],
             )
             for row in rows
+        ]
+
+    def all_linked_sha256(self) -> list[tuple[str, str, str]]:
+        """已有链接记录里保存的本地内容哈希（用于远端匹配兜底）。"""
+
+        rows = self.conn.execute(
+            """
+            SELECT l.asset_id, l.role, l.linked_sha256
+            FROM links l
+            JOIN remote_assets ra ON ra.asset_id = l.asset_id
+            WHERE ra.present = 1
+              AND l.linked_sha256 IS NOT NULL
+              AND l.linked_sha256 != ''
+            ORDER BY l.asset_id, l.role
+            """
+        ).fetchall()
+        return [
+            (row["asset_id"], row["role"], row["linked_sha256"]) for row in rows
         ]
 
     def list_remote_assets_page(

@@ -190,3 +190,28 @@ def test_settings_backup_and_restore_after_upgrade(tmp_path, monkeypatch):
     assert restored.auto_sync is True
     assert restored.auto_wifi_only is True
     assert restored.auto_interval_hours == 12
+
+
+def test_dedupe_mode_defaults_validates_and_persists(tmp_path):
+    from igsync.config import Config, ConfigError
+
+    cfg = Config(
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+    )
+    assert cfg.dedupe_mode == "balanced"
+    cfg.dedupe_mode = "strict"
+    save_config(cfg, str(tmp_path / "config.json"))
+    assert load_config(str(tmp_path / "config.json")).dedupe_mode == "strict"
+
+    bad = Config(
+        mirror_dir=str(tmp_path / "mirror"),
+        upload_dirs=[],
+        cookie_dir=str(tmp_path / "cookies"),
+        state_dir=str(tmp_path / "state"),
+        dedupe_mode="loose",
+    )
+    with pytest.raises(ConfigError):
+        bad.normalized()

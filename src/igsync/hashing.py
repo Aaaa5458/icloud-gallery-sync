@@ -81,6 +81,21 @@ def normalize_fingerprint(value: str | None) -> str:
     return text
 
 
+def sha256_variants(sha256: str) -> set[str]:
+    """已知 sha256 十六进制串的常见表示（大小写 hex / base64）。"""
+
+    text = str(sha256).strip().lower()
+    if len(text) != 64 or any(char not in "0123456789abcdef" for char in text):
+        return set()
+    raw = bytes.fromhex(text)
+    variants = {text, text.upper()}
+    for encoder in (base64.b64encode, base64.urlsafe_b64encode):
+        encoded = encoder(raw).decode("ascii")
+        variants.add(encoded)
+        variants.add(encoded.rstrip("="))
+    return variants
+
+
 def fingerprint_variants(hashes: FileHashes) -> set[str]:
     """All common string encodings of the content hashes."""
 

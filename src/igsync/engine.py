@@ -35,6 +35,7 @@ from .hashing import (
     fingerprint_variants,
     hash_file,
     normalize_fingerprint,
+    sha256_variants,
 )
 from .media import (
     default_upload_media_type,
@@ -49,6 +50,9 @@ logger = logging.getLogger(__name__)
 
 # 「上传中」意图超过该时长仍未落库，视为上次进程中断后的结果未知。
 UPLOAD_INTENT_STALE_SECONDS = 15 * 60
+
+# 「已接受但未返回 asset_id」超过该时长仍未在云端认领，回退为重新上传。
+UPLOAD_PENDING_STALE_SECONDS = 24 * 3600
 
 
 class CloudBackend(Protocol):
@@ -80,6 +84,8 @@ class SyncStats:
     matched: int = 0
     uploaded: int = 0
     upload_pending: int = 0
+    matched_by_name_size: int = 0
+    suspected_duplicates: int = 0
     deferred_downloads: int = 0
     skipped: int = 0
     errors: int = 0
@@ -91,7 +97,8 @@ class SyncStats:
     def summary(self) -> str:
         return (
             f"downloaded={self.downloaded} uploaded={self.uploaded} "
-            f"matched={self.matched} listed={self.remote_listed} "
+            f"matched={self.matched} name_size={self.matched_by_name_size} "
+            f"suspected={self.suspected_duplicates} listed={self.remote_listed} "
             f"changed={self.remote_changed} deleted={self.remote_deleted} "
             f"new_local={self.new_local} changed_local={self.changed_local} "
             f"pending={self.upload_pending} deferred={self.deferred_downloads} "
@@ -120,6 +127,9 @@ class PlanStats:
     local_upload_bytes: int = 0
     already_local: int = 0
     already_remote: int = 0
+    matched_by_name_size: int = 0
+    suspected_duplicates: int = 0
+    upload_pending: int = 0
     filtered_out: int = 0
     available_bytes: int | None = None
     space_ok: bool = True
@@ -130,6 +140,9 @@ class PlanStats:
             f"upload={self.local_uploads} "
             f"already_local={self.already_local} "
             f"already_remote={self.already_remote} "
+            f"name_size={self.matched_by_name_size} "
+            f"suspected={self.suspected_duplicates} "
+            f"pending={self.upload_pending} "
             f"filtered={self.filtered_out}"
         )
 
@@ -251,7 +264,8 @@ class Engine:
         if cutoff is None:
             return True
         when = _parse_iso(item.added_date) or _parse_iso(item.asset_date)
-        return when is not None and when >= cutoff
+        # 无时间戳的资产不能因「只下载最近 N 天」被静默漏掉。
+        return when is None or when >= cutoff
 
     def _available_download_bytes(self) -> int:
         self.mirror_dir.mkdir(parents=True, exist_ok=True)
@@ -702,6 +716,14 @@ class Engine:
             key = normalize_fingerprint(fingerprint)
             if key:
                 index.setdefault(key, []).append((asset_id, role))
+        # 已经建立过链接的资产，即使云端指纹不透明，也以链接里记录的本地
+        # 内容哈希参与匹配，避免本地新行把已知云端内容再上传一遍。
+        for asset_id, role, linked_sha256 in self.state.all_linked_sha256():
+            for variant in sha256_variants(linked_sha256):
+                bucket = index.setdefault(variant, [])
+                pair = (asset_id, role)
+                if pair not in bucket:
+                    bucket.append(pair)
         return index
 
     def _local_variant_index(self) -> dict[str, list[LocalFile]]:
@@ -745,8 +767,13 @@ class Engine:
         不透明串，只靠指纹比对会把 iCloud 里已有的照片再次上传。只有远端
         指纹明确是十六进制内容哈希、且与本地哈希不同时才排除，避免把同名
         同大小但内容不同的文件误判成同一张。
+
+        ``dedupe_mode == "strict"`` 时不使用该兜底，同理同名同大小但无法
+        确认内容的文件会继续上传，并在统计里记为疑似重复。
         """
 
+        if self.config.dedupe_mode == "strict":
+            return []
         filename = Path(row.path).name
         if not filename or not row.size:
             return []
@@ -767,6 +794,27 @@ class Engine:
                 continue
             matches.append((asset_id, role))
         return list(dict.fromkeys(matches))
+
+    def _has_filename_size_candidate(self, row: LocalFile) -> bool:
+        filename = Path(row.path).name
+        if not filename or not row.size:
+            return False
+        return bool(
+            self.state.remote_resources_by_filename_size(filename, row.size)
+        )
+
+    def _expire_upload_pending(self, now_dt: datetime) -> int:
+        now = now_dt.isoformat()
+        cutoff = (
+            now_dt - timedelta(seconds=UPLOAD_PENDING_STALE_SECONDS)
+        ).isoformat()
+        expired = self.state.expire_stale_upload_pending(cutoff, now)
+        if expired:
+            self.log.warning(
+                "有 %s 个上传待确认超过 24 小时仍未在云端认领，已回退为重新上传",
+                expired,
+            )
+        return expired
 
     def _upload_intent_index(self) -> dict[tuple[str, int], list[LocalFile]]:
         index: dict[tuple[str, int], list[LocalFile]] = {}
@@ -806,6 +854,14 @@ class Engine:
         added = _parse_iso(item.added_date) or _parse_iso(item.asset_date)
         for name in names:
             for row in intents.get((name, item.size), []):
+                hashes = row.content_hashes()
+                if hashes is None:
+                    continue
+                # 远端指纹明确是内容哈希且与本地不同：同名同大小也绝不是同一张。
+                if fingerprint_is_specific_hash(
+                    item.fingerprint
+                ) and not fingerprint_matches(hashes, item.fingerprint):
+                    continue
                 if row.upload_state == "uploading" and row.upload_started_at:
                     reference = _parse_iso(row.upload_started_at)
                 else:
@@ -832,8 +888,10 @@ class Engine:
     # ---- remote -> local -------------------------------------------------
     def reconcile_remote(self) -> SyncStats:
         stats = SyncStats()
+        done_report = dict(phase="download", current=0, total=0, done=True)
         all_pending = self.state.pending_remote_resources()
         if not all_pending:
+            self._report(**done_report)
             return stats
         now = _utc_now(self.clock())
         # 先把「上传中 / 等待云端索引」的本地意图与远端新资产认领对齐，
@@ -852,19 +910,20 @@ class Engine:
                     if (item.asset_id, item.role) not in claimed
                 ]
                 if not all_pending:
+                    self._report(**done_report)
                     return stats
         cutoff = self._download_cutoff()
         pending = [item for item in all_pending if self._download_allowed(item, cutoff)]
         stats.skipped += len(all_pending) - len(pending)
         if not pending:
+            self._report(**done_report)
             return stats
 
-        needed = sum((item.size or 0) for item in pending)
+        # 空间保护逐项判断：预算 = 可用空间 - 保留空间，本轮累计 planned_bytes。
+        # 放不下的大文件只跳过自身，不再让一个超大视频拖住整轮下载。
         free = self._available_download_bytes()
-        if needed > max(0, free - self.config.min_free_bytes):
-            stats.deferred_downloads += len(pending)
-            self._warn_space(needed, free)
-            return stats
+        budget = max(0, free - self.config.min_free_bytes)
+        planned_bytes = 0
 
         local_index = self._local_variant_index()
         scan_paths: list[Path] = []
@@ -914,11 +973,11 @@ class Engine:
                 continue
 
             if item.size is not None:
-                free = self._available_download_bytes()
-                if item.size > max(0, free - self.config.min_free_bytes):
+                if planned_bytes + item.size > budget:
                     stats.deferred_downloads += 1
-                    self._warn_space(item.size, free)
-                    break
+                    self._warn_space(item.size, max(0, budget - planned_bytes))
+                    continue
+                planned_bytes += item.size
 
             try:
                 outcome, new_row = self._download_resource(item, local_index, now, stats)
@@ -1085,13 +1144,15 @@ class Engine:
     # ---- local -> remote -------------------------------------------------
     def reconcile_local(self) -> SyncStats:
         stats = SyncStats()
+        now_dt = _utc_dt(self.clock())
+        now = now_dt.isoformat()
+        self._expire_upload_pending(now_dt)
         remote_index = self._remote_fingerprint_index()
         pending = self.state.list_unsynced_local()
         if not pending:
+            stats.upload_pending = self.state.count_upload_pending()
             self._report(phase="upload", current=0, total=0, done=True)
             return stats
-        now_dt = _utc_dt(self.clock())
-        now = now_dt.isoformat()
 
         total_pending = len(pending)
         self._report(phase="upload", current=0, total=total_pending)
@@ -1178,6 +1239,7 @@ class Engine:
                     )
                 self.state.set_local_synced(row.id, row.sha256, now)
                 stats.matched += 1
+                stats.matched_by_name_size += 1
                 self.log.info(
                     "local %s already exists in iCloud (same name and size: %s)",
                     row.path,
@@ -1233,6 +1295,16 @@ class Engine:
                 if retry_at is not None and retry_at > now_dt:
                     stats.skipped += 1
                     continue
+            if (
+                self.config.dedupe_mode == "strict"
+                and self._has_filename_size_candidate(row)
+            ):
+                stats.suspected_duplicates += 1
+                self.log.warning(
+                    "严格去重模式：iCloud 已有同名同大小资产，但指纹无法确认内容一致："
+                    "%s；将继续上传（如确认重复可切回 balanced 模式）",
+                    row.path,
+                )
 
             # 先落「上传中」意图，再发请求：若在 iCloud 已创建资产后进程被杀，
             # 下一轮能据此恢复链接而不是再上传一份。
@@ -1287,6 +1359,7 @@ class Engine:
                     "when iCloud reports the asset",
                     path,
                 )
+        stats.upload_pending = self.state.count_upload_pending()
         if stats.has_activity():
             self.log.info("local reconcile: %s", stats.summary())
         # 标记上传阶段结束，状态页/通知栏才能从「上传中」回到守护态
@@ -1311,9 +1384,22 @@ class Engine:
             return None
         earliest = failed_at - timedelta(minutes=10)
         latest = failed_at + timedelta(days=1)
+        hashes = row.content_hashes()
         best: RemoteAsset | None = None
         best_delta: float | None = None
         for asset in candidates:
+            if hashes is not None:
+                primary = asset.resources.get("primary")
+                fingerprint = (
+                    primary.fingerprint
+                    if primary is not None and primary.fingerprint
+                    else asset.fingerprint
+                )
+                # 远端指纹明确是内容哈希且与本地不同，不是这次上传的结果。
+                if fingerprint_is_specific_hash(
+                    fingerprint
+                ) and not fingerprint_matches(hashes, fingerprint):
+                    continue
             if row.media_type and asset.media_type and asset.media_type != row.media_type:
                 continue
             added = _parse_iso(asset.added_date) or _parse_iso(asset.asset_date)
@@ -1353,6 +1439,7 @@ class Engine:
 
         self.scan_local()
         self.refresh_remote()
+        self._expire_upload_pending(_utc_dt(self.clock()))
         plan = PlanStats()
         local_index = self._local_variant_index()
         cutoff = self._download_cutoff()
@@ -1398,7 +1485,13 @@ class Engine:
                 continue
             if self._match_remote_by_filename_size(row, hashes):
                 plan.already_remote += 1
+                plan.matched_by_name_size += 1
                 continue
+            if (
+                self.config.dedupe_mode == "strict"
+                and self._has_filename_size_candidate(row)
+            ):
+                plan.suspected_duplicates += 1
             peer = None
             for candidate in self.state.find_synced_local_by_sha(row.sha256, exclude_id=row.id):
                 if self._candidate_ok(candidate):
@@ -1425,6 +1518,7 @@ class Engine:
                     "仅相册模式：已将 %s 条不在系统相册清单中的旧本地记录标为失效",
                     len(stale_ids),
                 )
+        plan.upload_pending = self.state.count_upload_pending()
         plan.available_bytes = self._available_download_bytes()
         if plan.remote_downloads:
             plan.space_ok = plan.remote_download_bytes <= max(

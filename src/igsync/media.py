@@ -41,6 +41,18 @@ UPLOAD_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
 
 TEMP_SUFFIXES = (".tmp", ".part", ".partial", ".crdownload", ".download", ".igsync-part")
 
+#: Windows 保留设备名：即使带扩展名也不能作为文件名。
+_WINDOWS_RESERVED = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{index}" for index in range(1, 10)),
+        *(f"LPT{index}" for index in range(1, 10)),
+    }
+)
+
 
 def extension_of(path: str | os.PathLike[str]) -> str:
     return PurePath(os.fspath(path)).suffix.lower().lstrip(".")
@@ -87,6 +99,10 @@ def sanitize_filename(name: str, fallback: str = "photo") -> str:
     name = name.strip().strip(".")
     if not name:
         name = fallback
+    # Windows 保留名（CON/NUL/COM1…）加前缀，避免跨平台解压/同步失败。
+    stem = name.split(".", 1)[0].rstrip(" ").upper()
+    if stem in _WINDOWS_RESERVED:
+        name = "_" + name
     # Keep enough room for the extension; Android FUSE paths are not unlimited.
     if len(name) > 180:
         stem, dot, ext = name.rpartition(".")

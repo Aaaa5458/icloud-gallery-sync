@@ -852,3 +852,116 @@ def test_fade_swap_always_shows_target_view():
     assert body.index("show.setVisibility(View.VISIBLE);") < body.index(
         "fadeIn(show, DEFAULT_DURATION_MS)"
     )
+
+
+def test_update_config_dedupe_mode(tmp_path):
+    _, path = _make_config(tmp_path)
+    app = AppWebApp(load_config(path), path)
+    status = app.update_config({"dedupe_mode": "strict"})
+    assert status["config"]["dedupe_mode"] == "strict"
+    assert load_config(path).dedupe_mode == "strict"
+    with pytest.raises(WebError):
+        app.update_config({"dedupe_mode": "loose"})
+
+
+def test_cli_reports_dedupe_and_deferred_hints(capsys):
+    from igsync.cli import _print_stats
+    from igsync.engine import SyncStats
+
+    stats = SyncStats(
+        matched=2,
+        matched_by_name_size=1,
+        upload_pending=3,
+        deferred_downloads=1,
+        suspected_duplicates=2,
+    )
+    _print_stats(stats)
+    out = capsys.readouterr().out
+    assert "同名同大小" in out
+    assert "严格去重" in out
+    assert "暂缓下载" in out
+
+
+def test_console_csp_host_origin_and_fragment_token_exchange(tmp_path):
+    """控制台首跳用 fragment 换 Cookie，带 CSP/Host/Origin 防护且页面可用。"""
+
+    import http.client
+    import re
+
+    from igsync.appui import APP_PAGE
+    from igsync.webui import LoginWebServer
+
+    config, path = _make_config(tmp_path)
+    server = AppWebServer(load_config(path), path, port=0)
+    server.app.controller = _controller(path, FakeBackend())
+    server.start_background()
+    try:
+        port = server.httpd.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+        with urllib.request.urlopen(base + "/", timeout=5) as resp:
+            html = resp.read().decode("utf-8")
+            csp = resp.headers.get("Content-Security-Policy", "")
+            assert resp.headers.get("X-Frame-Options") == "DENY"
+        assert "bootstrapAccessToken" in html
+        assert "default-src 'none'" in csp
+        assert "script-src 'nonce-" in csp and "style-src 'nonce-" in csp
+        assert "frame-ancestors 'none'" in csp
+        nonce = re.search(r'<script nonce="([^"]+)">', html)
+        assert nonce is not None and f"'nonce-{nonce.group(1)}'" in csp
+
+        with pytest.raises(urllib.error.HTTPError) as denied:
+            urllib.request.urlopen(base + "/api/status", timeout=5)
+        assert denied.value.code == 403
+
+        token = server.app.token
+        request = urllib.request.Request(
+            base + "/api/session",
+            data=json.dumps({"token": token}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-Token": token},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=5) as resp:
+            assert json.loads(resp.read())["ok"] is True
+            cookie = resp.headers.get("Set-Cookie", "")
+        assert "igsync_access=" in cookie and "HttpOnly" in cookie
+
+        cookie_header = {"Cookie": f"igsync_access={token}"}
+        request = urllib.request.Request(
+            base + "/api/status", headers=cookie_header
+        )
+        with urllib.request.urlopen(request, timeout=5) as resp:
+            assert json.loads(resp.read())["config"]["apple_id"] == "app@example.com"
+
+        request = urllib.request.Request(
+            base + "/api/config",
+            data=json.dumps({"min_free_bytes": 4096}).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Origin": "http://evil.example",
+                **cookie_header,
+            },
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as cross:
+            urllib.request.urlopen(request, timeout=5)
+        assert cross.value.code == 403
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request(
+            "GET", "/api/status", headers={"Host": "evil.example", **cookie_header}
+        )
+        host_resp = conn.getresponse()
+        host_resp.read()
+        assert host_resp.status == 403
+        conn.close()
+    finally:
+        server.app.controller.wait_idle(30)
+        server.close()
+
+    login = LoginWebServer(load_config(path), path, port=8787)
+    assert login.url.startswith("http://127.0.0.1:8787/#t=")
+    app_server = AppWebServer(load_config(path), path, port=8787)
+    assert app_server.url.startswith("http://127.0.0.1:8787/#t=")
+    assert "bootstrapAccessToken" in APP_PAGE
+    assert "cfg-dedupe" in APP_PAGE and "dedupe_mode" in APP_PAGE
+    assert "matched_by_name_size" in APP_PAGE and "suspected_duplicates" in APP_PAGE

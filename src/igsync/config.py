@@ -103,6 +103,9 @@ class Config:
     # 崩溃恢复保守策略：上传结果未知且无法从云端确认时，默认重传；
     # 开启后改为跳过并提示人工确认，宁可漏传也不产生重复资产。
     strict_upload_recovery: bool = False
+    # 同名同大小兜底去重策略：balanced 自动判为已有（默认）；
+    # strict 仅按内容指纹/哈希判重，疑似重复继续上传并在结果里计数。
+    dedupe_mode: str = "balanced"
     auto_sync: bool = False
     # 自动同步子开关（#3）：约束越严越省电，手动「同步一次」可无视仅充电
     auto_wifi_only: bool = False
@@ -153,6 +156,8 @@ class Config:
             raise ConfigError("gallery_only must be true or false")
         if not isinstance(self.strict_upload_recovery, bool):
             raise ConfigError("strict_upload_recovery must be true or false")
+        if self.dedupe_mode not in {"balanced", "strict"}:
+            raise ConfigError("dedupe_mode must be balanced or strict")
         if not isinstance(self.auto_sync, bool):
             raise ConfigError("auto_sync must be true or false")
         if not isinstance(self.auto_wifi_only, bool):
@@ -170,6 +175,7 @@ class Config:
         result = Config(**asdict(self))
         result.apple_id = (result.apple_id or "").strip()
         result.region = result.region.strip().lower()
+        result.dedupe_mode = str(result.dedupe_mode).strip().lower()
         result.mirror_dir = _expand_path(result.mirror_dir) if result.mirror_dir else ""
         result.upload_dirs = _dedupe_paths(result.upload_dirs)
         result.cookie_dir = _expand_path(result.cookie_dir) if result.cookie_dir else ""

@@ -18,8 +18,22 @@
 
 ## 当前状态
 
-0.3.27：
+0.3.28：
 
+- **去重语义透明可配（0.3.28）**：新增 `dedupe_mode`（`balanced` 默认按「同名+
+  同大小」兜底不透明指纹；`strict` 只在指纹/哈希一致时判重，疑似重复继续上传
+  并在预览/结果/CLI 计数），`matched_by_name_size` 进入预览、同步结果与日志；
+- **上传结果闭环与恢复更可靠（0.3.28）**：意图认领与模糊恢复都会校验远端明确
+  指纹，内容哈希不一致绝不认领；`uploaded_pending` 超过 24 小时未认领自动回退
+  重试；`links.linked_sha256` 参与远端匹配，避免已知内容重复上传；预览/结果显示
+  待确认上传数量；
+- **空间与边界修复（0.3.28）**：下载空间保护改为逐项预算，超大文件不再拖住整轮；
+  无时间戳资产不被「最近 N 天」静默过滤；Windows 保留文件名自动加前缀；CLI
+  暂缓下载时给出可操作提示；
+- **控制台安全加固（0.3.28）**：首跳令牌改用地址栏 fragment 并 POST `/api/session`
+  换 HttpOnly Cookie（旧 `?t=` 兼容）；HTML 响应带随机 nonce 的 CSP 与
+  `X-Frame-Options: DENY`；POST 做同源 Origin/Referer 校验；Host 白名单与
+  恒定时间令牌比较；
 - **数据完整性加固（0.3.27）**：状态库引入逐级 `schema` 迁移（迁移前自动快照、失败回滚、
   拒绝高版本库）；上传前写入意图日志，崩溃窗口可自动找回刚创建的 iCloud 资产、不重复
   上传；记录 `dev/ino` 与内容哈希，本地文件重命名/移动（含复制后删原件）不再触发重传；
@@ -202,9 +216,6 @@ python3 -m pip install "git+https://github.com/Aaaa5458/icloud-gallery-sync.git"
 igsync init --apple-id you@example.com --region cn
 ```
 
-也可以从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud_gallery_sync-0.3.25-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
-得到的命令都是 `igsync`。
 
 `region` 可选 `auto` / `cn` / `global`。中国大陆账号请显式使用 `cn`。`auto` 只是沿用
 环境设置，不会自动识别账号的商店区域；国区账号选错区域时可能出现「登录成功后新进程
@@ -216,7 +227,7 @@ igsync init --apple-id you@example.com --region cn
 igsync web
 ```
 
-打开它打印的 `http://127.0.0.1:8787/?t=…` 链接，输入 Apple ID 密码和 6 位验证码。
+打开它打印的 `http://127.0.0.1:8787/#t=…` 链接，输入 Apple ID 密码和 6 位验证码。
 密码只提交给这个本机进程，不会写入配置、状态库或日志；成功后只保存 Apple 会话 Cookie。
 没有浏览器的环境可以改用 `igsync login`（会要求输入密码和验证码；可加
 `--remember-password` 存入系统密钥环，默认不存）。
@@ -255,14 +266,14 @@ igsync init --skip-videos               # 只下载图片（Live Photo 的动态
 igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
 ```
 
-真正执行下载时，如果待下载总量超过可用空间减去保留空间，引擎会跳过这一轮下载并继续上传，日志会说明原因；释放空间或缩小筛选范围后再次运行即可继续。
+真正执行下载时，引擎按「可用空间 - 保留空间」逐项安排本轮下载预算：放不下的单个文件只会延迟自身，其余能容纳的文件继续下载，上传照常进行；日志会说明暂缓原因，释放空间或缩小筛选范围后再次运行即可继续。
 
 ## 在 Android 上运行
 
 ### 方式一：直接安装 App（推荐）
 
 从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud-gallery-sync-v0.3.27-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
+`icloud-gallery-sync-v0.3.28-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
 首次启动会引导你授权：
 
 - **所有文件访问**：读写手机相册目录（`/sdcard/DCIM`、`/sdcard/Pictures`）；
@@ -322,6 +333,7 @@ Termux 下可用 `termux-media-scan`。个别机型仍需等待系统扫描或�
 | `media_scan_command` | `null` | 自定义扫描命令列表；支持 `{file}` 或 `{files}` 占位符 |
 | `max_upload_attempts` | `5` | 单个文件上传失败最大重试次数，之后等文件内容变化才重试 |
 | `strict_upload_recovery` | `false` | 上传结果未知且无法确认时：`false` 保守重传；`true` 跳过并提示人工确认 |
+| `dedupe_mode` | `balanced` | 同名同大小兜底：`balanced` 自动判为已有；`strict` 只在指纹/哈希一致时判同，疑似重复继续上传并计数 |
 | `log_level` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` |
 
 ## 去重与同步规则

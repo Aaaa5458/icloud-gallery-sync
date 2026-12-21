@@ -37,6 +37,7 @@ def make_harness(
     progress=None,
     gallery_only: bool = False,
     strict_upload_recovery: bool = False,
+    dedupe_mode: str = "balanced",
 ):
     upload = tmp_path / "uploads"
     upload.mkdir(parents=True, exist_ok=True)
@@ -55,6 +56,7 @@ def make_harness(
         folder_structure=folder_structure,
         max_upload_attempts=max_upload_attempts,
         strict_upload_recovery=strict_upload_recovery,
+        dedupe_mode=dedupe_mode,
         download_media_types=download_media_types or ["image", "video"],
         download_since_days=download_since_days,
         min_free_bytes=min_free_bytes,

@@ -9,6 +9,7 @@ path token protects the page from other local apps.
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import re
@@ -842,8 +843,49 @@ class _Handler(BaseHTTPRequestHandler):
             result[key.strip()] = value.strip()
         return result
 
+    def _host_allowed(self) -> bool:
+        """Host 白名单：防 DNS rebinding 访问本机控制台。"""
+
+        host = (self.headers.get("Host") or "").strip().lower()
+        if not host:
+            return True
+        port = self.server.server_address[1]
+        allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if port == 80:
+            allowed.update({"127.0.0.1", "localhost"})
+        return host in allowed
+
+    def _origin_allowed(self) -> bool:
+        """POST 同源校验：有 Origin/Referer 时必须指向本机控制台。"""
+
+        origin = (self.headers.get("Origin") or "").strip().lower()
+        if not origin:
+            referer = (self.headers.get("Referer") or "").strip().lower()
+            if not referer:
+                return True
+            parsed_ref = urlsplit(referer)
+            origin = f"{parsed_ref.scheme}://{parsed_ref.netloc}".lower()
+        if origin == "null":
+            return False
+        parsed = urlsplit(origin)
+        if parsed.scheme != "http":
+            return False
+        port = self.server.server_address[1]
+        allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if port == 80:
+            allowed.update({"127.0.0.1", "localhost"})
+        return parsed.netloc.lower() in allowed
+
+    def _cookie_headers(self) -> dict[str, str]:
+        return {
+            "Set-Cookie": "igsync_access="
+            + self.app.token
+            + "; HttpOnly; SameSite=Strict; Path=/"
+        }
+
     def _authorized(self) -> bool:
-        return self._parse_cookies().get("igsync_access") == self.app.token
+        provided = self._parse_cookies().get("igsync_access") or ""
+        return hmac.compare_digest(provided, self.app.token)
 
     def _send(self, code: int, payload: bytes, content_type: str, extra=None) -> None:
         headers = {
@@ -852,7 +894,26 @@ class _Handler(BaseHTTPRequestHandler):
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer",
+            "X-Frame-Options": "DENY",
         }
+        if content_type.startswith("text/html"):
+            nonce = secrets.token_urlsafe(16)
+            html = payload.decode("utf-8")
+            html = html.replace("<style>", f'<style nonce="{nonce}">')
+            html = html.replace("<script>", f'<script nonce="{nonce}">')
+            payload = html.encode("utf-8")
+            headers["Content-Length"] = str(len(payload))
+            headers["Content-Security-Policy"] = (
+                "default-src 'none'; "
+                f"script-src 'nonce-{nonce}'; "
+                f"style-src 'nonce-{nonce}'; "
+                "style-src-attr 'unsafe-inline'; "
+                "img-src 'self' data: blob:; "
+                "connect-src 'self'; "
+                "frame-ancestors 'none'; "
+                "base-uri 'none'; "
+                "form-action 'self'"
+            )
         headers.update(extra or {})
         self.send_response(code)
         for key, value in headers.items():
@@ -873,28 +934,28 @@ class _Handler(BaseHTTPRequestHandler):
         )
 
     def do_GET(self) -> None:  # noqa: N802
+        if not self._host_allowed():
+            self._send(403, b"<h1>403</h1>", "text/html; charset=utf-8")
+            return
         parsed = urlsplit(self.path)
         if parsed.path in {"/", "/index.html"}:
             token = parse_qs(parsed.query).get("t", [None])[0]
-            if token == self.app.token:
+            if token is not None and hmac.compare_digest(str(token), self.app.token):
                 self._send(
                     302,
                     b"",
                     "text/plain; charset=utf-8",
-                    extra={
-                        "Location": "/",
-                        "Set-Cookie": "igsync_access="
-                        + self.app.token
-                        + "; HttpOnly; SameSite=Strict; Path=/",
-                    },
+                    extra={"Location": "/", **self._cookie_headers()},
                 )
                 return
+            # 页面不含敏感数据；地址栏 fragment 里的令牌由前端 POST
+            # /api/session 换取 HttpOnly Cookie，不会发给服务器日志。
+            self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            return
         if not self._authorized():
             self._forbidden()
             return
-        if parsed.path in {"/", "/index.html"}:
-            self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
-        elif parsed.path == "/api/status":
+        if parsed.path == "/api/status":
             self._json(200, self.app.status())
         elif parsed.path == "/favicon.ico":
             self._send(204, b"", "image/x-icon")
@@ -902,8 +963,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802
-        if not self._authorized():
-            self._forbidden()
+        if not self._host_allowed():
+            self._json(403, {"error": "Host 不在允许列表"})
+            return
+        if not self._origin_allowed():
+            self._json(403, {"error": "跨站请求被拒绝"})
             return
         parsed = urlsplit(self.path)
         try:
@@ -921,6 +985,25 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if not isinstance(data, dict):
             self._json(400, {"error": "invalid request"})
+            return
+        if parsed.path == "/api/session":
+            provided = self.headers.get("X-Token")
+            if not provided and isinstance(data.get("token"), str):
+                provided = str(data.get("token"))
+            if not isinstance(provided, str) or not hmac.compare_digest(
+                provided, self.app.token
+            ):
+                self._json(403, {"error": "令牌无效"})
+                return
+            self._send(
+                200,
+                json.dumps({"ok": True}).encode("utf-8"),
+                "application/json; charset=utf-8",
+                extra=self._cookie_headers(),
+            )
+            return
+        if not self._authorized():
+            self._forbidden()
             return
         try:
             if parsed.path == "/api/login":
@@ -965,7 +1048,7 @@ class LoginWebServer:
 
     @property
     def url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/?t={self.app.token}"
+        return f"http://127.0.0.1:{self.port}/#t={self.app.token}"
 
     def serve_forever(self) -> None:
         self.httpd = ThreadingHTTPServer(("127.0.0.1", self.port), _Handler)
@@ -1111,6 +1194,21 @@ code { font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fon
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
+async function bootstrapAccessToken() {
+  const match = /(?:^#|&)t=([^&]+)/.exec(location.hash || "");
+  if (!match) return false;
+  const token = decodeURIComponent(match[1]);
+  try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+  try {
+    const res = await fetch("/api/session", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "X-Token": token},
+      body: JSON.stringify({token}),
+      credentials: "same-origin",
+    });
+    return res.ok;
+  } catch (e) { return false; }
+}
 const msg = (text, kind) => {
   const el = $("message");
   el.textContent = text || "";
@@ -1292,7 +1390,10 @@ $("twosa-cancel").addEventListener("click", async () => {
     msg("已取消这次登录。");
   } catch (e) { msg(e.message || String(e), "error"); }
 });
-refreshStatus();
+(async () => {
+  await bootstrapAccessToken();
+  refreshStatus();
+})();
 </script>
 </body>
 </html>

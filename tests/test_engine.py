@@ -689,3 +689,198 @@ def test_strict_upload_recovery_skips_unconfirmed_upload(tmp_path):
         assert backend.upload_calls == []
         current = h.state.get_local_by_path(str(local))
         assert current is not None and current.upload_state == "uploading"
+
+
+def test_claim_and_recovery_reject_specific_fingerprint_mismatch(tmp_path):
+    """同名同大小但远端明确哈希不同：既不能认领意图，也不能模糊恢复。"""
+
+    backend = FakeBackend()
+    with make_harness(tmp_path, backend) as h:
+        local = write_file(h.upload / "CLASH.JPG", b"A" * 13)
+        h.engine.scan_local()
+        row = h.state.get_local_by_path(str(local))
+        assert row is not None
+        now = datetime.now(timezone.utc)
+        h.state.mark_upload_started(row.id, row.sha256, now.isoformat())
+        backend.add_remote(b"B" * 13, "CLASH.JPG", fingerprint_mode="sha256")
+        h.engine.refresh_remote()
+        row = h.state.get_local_by_path(str(local))
+        assert row is not None
+        assert h.engine._find_ambiguous_upload(row, reference=now) is None
+
+        stats = h.engine.reconcile_remote()
+        assert stats.matched == 0
+        assert not any(
+            link.relation == "recovered" for link in h.state.links_for_local(row.id)
+        )
+
+
+def test_uploaded_pending_expires_and_retries_after_24h(tmp_path):
+    """uploaded_pending 超过 24 小时仍未认领：清掉 synced 标记并回退重传。"""
+
+    clock = MutableClock()
+    backend = FakeBackend(
+        now_fn=lambda: datetime.fromtimestamp(clock(), tz=timezone.utc)
+    )
+    with make_harness(tmp_path, backend, clock=clock) as h:
+        local = write_file(h.upload / "PEND.JPG", b"pending-upload")
+        os.utime(local, (clock() - 1, clock() - 1))
+        h.engine.scan_local()
+        row = h.state.get_local_by_path(str(local))
+        assert row is not None
+        now_dt = datetime.fromtimestamp(clock(), tz=timezone.utc)
+        h.state.mark_upload_pending(row.id, row.sha256, now_dt.isoformat())
+
+        first = h.engine.reconcile_local()
+        assert first.uploaded == 0
+        assert first.upload_pending == 1
+        assert h.state.count_upload_pending() == 1
+        assert backend.upload_calls == []
+
+        clock.advance(25 * 3600)
+        second = h.engine.reconcile_local()
+        assert second.uploaded == 1
+        assert second.upload_pending == 0
+        assert backend.upload_calls == [str(local)]
+        assert h.state.count_upload_pending() == 0
+
+
+def test_balanced_dedupe_reports_name_size_match(tmp_path):
+    """默认 balanced 模式仍按同名同大小兜底，并在预览/结果里计数。"""
+
+    backend = FakeBackend()
+    old = datetime.now(timezone.utc) - timedelta(days=30)
+    backend.add_remote(
+        b"remote-data",
+        "SAME.JPG",
+        fingerprint_mode="opaque",
+        asset_date=old,
+        added_date=old,
+    )
+    with make_harness(tmp_path, backend, download_since_days=1) as h:
+        write_file(h.upload / "SAME.JPG", b"local--data")
+        plan = h.engine.plan_once()
+        assert plan.matched_by_name_size == 1
+        assert plan.already_remote == 1
+        assert plan.local_uploads == 0
+
+        stats = h.engine.sync_once()
+        assert stats.uploaded == 0
+        assert stats.matched == 1
+        assert stats.matched_by_name_size == 1
+        assert backend.upload_calls == []
+
+
+def test_strict_dedupe_uploads_and_flags_suspected(tmp_path):
+    """strict 模式不按同名同大小自动判同，继续上传并计数疑似重复。"""
+
+    backend = FakeBackend()
+    old = datetime.now(timezone.utc) - timedelta(days=30)
+    backend.add_remote(
+        b"remote-data",
+        "SAME.JPG",
+        fingerprint_mode="opaque",
+        asset_date=old,
+        added_date=old,
+    )
+    with make_harness(tmp_path, backend, dedupe_mode="strict", download_since_days=1) as h:
+        local = write_file(h.upload / "SAME.JPG", b"local--data")
+        plan = h.engine.plan_once()
+        assert plan.matched_by_name_size == 0
+        assert plan.suspected_duplicates == 1
+        assert plan.local_uploads == 1
+
+        stats = h.engine.sync_once()
+        assert stats.uploaded == 1
+        assert stats.matched_by_name_size == 0
+        assert stats.suspected_duplicates == 1
+        assert backend.upload_calls == [str(local)]
+        assert len(backend.present) == 2
+
+
+def test_linked_sha256_participates_in_remote_matching(tmp_path):
+    """已链接资产的 linked_sha256 参与远端匹配，避免已知内容再次上传。"""
+
+    from igsync.hashing import hash_file
+
+    backend = FakeBackend()
+    remote = backend.add_remote(
+        b"linked-content", "LINK.JPG", fingerprint_mode="opaque"
+    )
+    with make_harness(tmp_path, backend) as h:
+        first = write_file(h.upload / "FIRST.JPG", b"linked-content")
+        h.engine.scan_local()
+        h.engine.refresh_remote()
+        row1 = h.state.get_local_by_path(str(first))
+        assert row1 is not None
+        now = datetime.now(timezone.utc).isoformat()
+        h.state.add_link(
+            row1.id, remote.asset_id, "primary", "uploaded", row1.sha256, now
+        )
+        h.state.set_local_synced(row1.id, row1.sha256, now)
+        h.state.mark_local_missing(row1.id, now)
+
+        second = write_file(h.upload / "SECOND.JPG", b"linked-content")
+        stat = second.stat()
+        h.state.insert_local(
+            path=str(second),
+            size=stat.st_size,
+            mtime_ns=stat.st_mtime_ns,
+            hashes=hash_file(second),
+            media_type="image",
+            origin="discovered",
+            now=now,
+        )
+        row2 = h.state.get_local_by_path(str(second))
+        assert row2 is not None
+        stats = h.engine.reconcile_local()
+        assert stats.matched == 1
+        assert stats.uploaded == 0
+        assert backend.upload_calls == []
+        assert any(
+            link.asset_id == remote.asset_id
+            for link in h.state.links_for_local(row2.id)
+        )
+
+
+def test_download_ignores_time_cutoff_when_asset_has_no_timestamp(tmp_path):
+    """无时间戳资产不能因「只下载最近 N 天」被静默过滤。"""
+
+    backend = FakeBackend()
+    asset = backend.add_remote(b"no-date", "NODATE.JPG")
+    asset.asset_date = None
+    asset.added_date = None
+    with make_harness(tmp_path, backend, download_since_days=30) as h:
+        stats = h.engine.sync_once()
+        assert stats.downloaded == 1
+        assert stats.skipped == 0
+        assert (h.mirror / "NODATE.JPG").read_bytes() == b"no-date"
+
+
+def test_download_space_budget_is_per_item(tmp_path):
+    """空间保护逐项判断：放不下的跳过，其余能放下的继续下载。"""
+
+    clock = MutableClock()
+    backend = FakeBackend(
+        now_fn=lambda: datetime.fromtimestamp(clock(), tz=timezone.utc)
+    )
+    with make_harness(tmp_path, backend, clock=clock, min_free_bytes=1000) as h:
+        now = datetime.fromtimestamp(clock(), tz=timezone.utc)
+        backend.add_remote(b"a" * 1500, "BIG.JPG", added_date=now)
+        backend.add_remote(
+            b"b" * 3500, "HUGE.JPG", added_date=now + timedelta(seconds=1)
+        )
+        h.engine._available_download_bytes = lambda: 5000
+        stats = h.engine.sync_once()
+        assert stats.downloaded == 1
+        assert stats.deferred_downloads == 1
+
+
+def test_sanitize_windows_reserved_names():
+    from igsync.media import sanitize_filename
+
+    assert sanitize_filename("CON.jpg") == "_CON.jpg"
+    assert sanitize_filename("nul") == "_nul"
+    assert sanitize_filename("COM1.txt") == "_COM1.txt"
+    assert sanitize_filename("LPT9.JPG") == "_LPT9.JPG"
+    assert sanitize_filename("CONSOLE.jpg") == "CONSOLE.jpg"

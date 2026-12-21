@@ -2,6 +2,41 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.3.28 — 2026-12-21
+
+**核心**：上传恢复指纹校验、`uploaded_pending` 超时回退、去重策略可配置、控制台安全加固。
+
+### 修复
+
+- **意图认领 / 模糊恢复校验明确指纹**：`_claim_upload_intent` 与
+  `_find_ambiguous_upload` 在文件名+大小命中后，若远端指纹是明确的
+  md5/sha1/sha256 十六进制哈希且与本地内容不一致则跳过，避免把同名同大小但
+  内容不同的远端照片误认领并永久漏同步；
+- **`uploaded_pending` 24 小时超时回退**：上传被接受但长期未在云端认领时清掉
+  `synced_sha256` 与 pending 状态重新上传；同步与预览结果给出剩余待确认数量；
+- **空间保护逐项预算**：下载按可用空间逐项累计 `planned_bytes`，放不下的单个
+  文件只跳过自身，不再整轮中止；无时间戳资产不再被 `download_since_days` 过滤；
+- **`uploaded_pending` 认领后补发下载阶段完成事件**，通知栏/进度条不滞留；
+- **Windows 保留文件名**（CON/NUL/COM1…）自动加 `_` 前缀；
+- **Web 控制台安全加固**：令牌改地址栏 fragment 并通过 `/api/session` 换
+  HttpOnly Cookie（旧 `?t=` 兼容）；HTML 响应带随机 nonce 的 CSP 与
+  `X-Frame-Options: DENY`；POST 同源 Origin/Referer 校验；Host 白名单；令牌比较
+  改用 `hmac.compare_digest`；
+- **文档**：README 移除不可用的 wheel 下载指引，更新空间策略、配置表与 Android
+  文档版本号。
+
+### 新增 / 变更
+
+- **`dedupe_mode: balanced | strict`**：默认保持「同名+同大小」兜底；`strict`
+  改为仅按指纹/哈希判重，疑似重复继续上传并在预览/结果/CLI 计数；
+- **`matched_by_name_size` 可见**：进入同步/预览结果、CLI 输出与控制台「上次结果」；
+- **`links.linked_sha256` 参与远端匹配**：已知链接内容哈希加入远端指纹索引，
+  避免重复上传已知云端内容；
+- **回归测试**：新增指纹不一致不认领、`uploaded_pending` 超时回退、`strict`
+  模式上传、同名同大小计数、`linked_sha256` 匹配、无时间戳资产、逐项空间预算、
+  Windows 保留名、配置校验、CLI 提示与控制台 CSP/Origin/Host/fragment 换 Cookie
+  等测试（共 229 项）。
+
 ## 0.3.27 — 2026-12-21
 
 **核心**：数据完整性加固——状态库 schema 迁移、上传意图日志与崩溃恢复、本地文件重命名/移动识别。
