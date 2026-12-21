@@ -2,6 +2,29 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.3.25 — 2026-12-20
+
+**核心**：应用美化与动效设计落地，Java ↔ Python（Chaquopy）原生接口收敛为分层门面。
+
+### 修改
+
+- **原生主题与自适应配色**：`colors.xml` 建立统一品牌色板（与 Dashboard 的 `--primary`
+  对齐），新增 `values-night/` 暗色主题与配色，状态栏、导航栏、权限页随系统浅/深色自适应；
+  权限引导页加入应用图标与副标题层次，文字色跟随主题属性，避免暗色下对比度不足；
+- **原生动效与触觉反馈**：新增 `UiEffects.java`，按官方 `ViewPropertyAnimator` 规范实现
+  权限页入场、权限页→Dashboard 交叉淡入淡出，并读取 `Settings.Global.ANIMATOR_DURATION_SCALE`
+  尊重系统动画无障碍设置（关闭动画时直接切换、无等待）；`HapticFeedbackConstants.CONFIRM`
+  / `VIRTUAL_KEY` 为授权、目录选择、返回交互提供轻量触觉反馈；新增 `res/anim/` Activity
+  转场动画样式 `WindowAnim.Igsync`；
+- **Dashboard 动效语言**：补充统一动效变量（`--ease-std`、`--dur-fast`、`--dur-med`）、
+  视图切换淡入（`viewIn`）、云端缩略图加载完成淡入与骨架微光（`shimmer`），并加入
+  `@media (prefers-reduced-motion: reduce)`；系统减少动效时不确定进度条改为静态可见态；
+- **Android API 调用分层**：新增 `PyBridge.java` 统一封装 libffi 预加载、Python 运行时
+  初始化（`Application Context`）、`igsync_app` 模块调用、异常隔离与日志，对外提供
+  `startEngine` / `maybeAutoStart` / `stopSync` / `stopTransfersOnly` / `notificationState` /
+  `autoSyncAllowed` 等语义化方法；`MainActivity`、`SyncService`、`SyncWorker` 不再散落
+  `Python.getInstance().getModule(...)`，同时保留 `/api/status` 的 libffi 自检诊断字段。
+
 ## 0.3.24 — 2026-12-21
 
 **核心**：按 Android 官方规范系统梳理并升级前台服务、后台调度、WebView、权限与网络安全接口。

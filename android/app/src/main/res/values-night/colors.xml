@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 暗色主题：蓝灰而非纯黑，与 Dashboard 的暗色变量一致 -->
+    <color name="brand_primary">#7CB0F6</color>
+    <color name="brand_primary_dark">#131418</color>
+    <color name="window_bg">#131418</color>
+    <color name="status_bar">#131418</color>
+    <color name="nav_bar">#131418</color>
+    <color name="on_brand">#131418</color>
+</resources>

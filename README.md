@@ -18,8 +18,13 @@
 
 ## 当前状态
 
-0.3.24：
+0.3.25：
 
+- **应用美化与动效（0.3.25）**：品牌色板与浅/深色主题自适应，权限引导页图标与层次优化；
+  原生动效遵循系统动画时长偏好并辅以轻量触觉反馈，Dashboard 补全视图切换与云端缩略图淡入，
+  尊重「减少动态效果」无障碍设置；
+- **Android 原生 API 分层（0.3.25）**：Java ↔ Python（Chaquopy）调用统一收敛到 `PyBridge`，
+  动效与触觉反馈收敛到 `UiEffects`，Activity / Service / Worker 只面向语义化接口；
 - **对齐 Android 15/16 前台服务与后台规范（0.3.24）**：`dataSync` 前台服务
   实现 `onTimeout()` 超时优雅收尾（避免系统崩溃）、通知栏增加「停止同步」按钮、
   开机不再直接拉起 dataSync 前台服务而改用 WorkManager 周期调度；充电限制直接作为
@@ -193,7 +198,7 @@ igsync init --apple-id you@example.com --region cn
 ```
 
 也可以从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud_gallery_sync-0.3.24-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
+`icloud_gallery_sync-0.3.25-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
 得到的命令都是 `igsync`。
 
 `region` 可选 `auto` / `cn` / `global`。中国大陆账号请显式使用 `cn`。`auto` 只是沿用
@@ -252,7 +257,7 @@ igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
 ### 方式一：直接安装 App（推荐）
 
 从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud-gallery-sync-v0.3.24-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
+`icloud-gallery-sync-v0.3.25-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
 首次启动会引导你授权：
 
 - **所有文件访问**：读写手机相册目录（`/sdcard/DCIM`、`/sdcard/Pictures`）；

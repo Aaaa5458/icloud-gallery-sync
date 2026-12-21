@@ -12,9 +12,6 @@ import android.util.Log;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
-import com.chaquo.python.Python;
-import com.chaquo.python.android.AndroidPlatform;
-
 /**
  * Periodic worker that decides whether an automatic sync may run and, if so,
  * hands off to the Python engine.
@@ -42,22 +39,9 @@ public class SyncWorker extends Worker {
         boolean charging = isCharging(ctx);
         Log.i(TAG, "auto sync tick: unmetered=" + onUnmetered + " charging=" + charging);
 
-        try {
-            System.loadLibrary("ffi");
-        } catch (Throwable ignored) {
-            // Same as SyncService: pre-load libffi for cffi.
-        }
-        if (!Python.isStarted()) {
-            Python.start(new AndroidPlatform(ctx));
-        }
-        Python python = Python.getInstance();
-
         // Ask the Python policy whether this tick may run. Returns a dict-like
         // with allowed / reason; only the decision is used here.
-        Object decision = python.getModule("igsync_app")
-                .callAttr("auto_sync_allowed", onUnmetered, charging);
-
-        String text = String.valueOf(decision);
+        String text = PyBridge.autoSyncAllowed(ctx, onUnmetered, charging);
         Log.i(TAG, "policy: " + text);
         if (text.contains("allowed=False")) {
             return Result.success();  // constraint not met, not an error
@@ -65,10 +49,8 @@ public class SyncWorker extends Worker {
 
         // Constraints satisfied: start the foreground sync service, which owns
         // the notification and keeps the engine alive for the transfer.
-        try {
-            python.getModule("igsync_app").callAttr("maybe_auto_start");
-        } catch (Throwable t) {
-            Log.w(TAG, "auto start failed", t);
+        if (!PyBridge.maybeAutoStart(ctx)) {
+            Log.w(TAG, "auto start failed");
             return Result.retry();
         }
         return Result.success();

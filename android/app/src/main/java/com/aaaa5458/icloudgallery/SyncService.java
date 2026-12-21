@@ -18,10 +18,6 @@ import android.os.IBinder;
 import android.os.PowerManager;
 import android.util.Log;
 
-import com.chaquo.python.PyObject;
-import com.chaquo.python.Python;
-import com.chaquo.python.android.AndroidPlatform;
-
 import org.json.JSONObject;
 
 import java.util.Locale;
@@ -94,14 +90,7 @@ public class SyncService extends Service {
                 if (!ACTION_STOP.equals(intent.getAction())) {
                     return;
                 }
-                try {
-                    Python python = Python.getInstance();
-                    if (python != null) {
-                        python.getModule("igsync_app").callAttr("stop_sync");
-                    }
-                } catch (Throwable error) {
-                    Log.w(TAG, "stop from notification failed: " + error);
-                }
+                PyBridge.stopSync(SyncService.this);
             }
         };
         IntentFilter filter = new IntentFilter(ACTION_STOP);
@@ -128,14 +117,7 @@ public class SyncService extends Service {
     public void onTimeout(int startId, int reason) {
         Log.w(TAG, "dataSync foreground timeout (startId=" + startId
                 + ", reason=" + reason + "), stopping gracefully");
-        try {
-            Python python = Python.getInstance();
-            if (python != null) {
-                python.getModule("igsync_app").callAttr("stop_transfers_only");
-            }
-        } catch (Throwable error) {
-            Log.w(TAG, "stop transfers on timeout failed: " + error);
-        }
+        PyBridge.stopTransfersOnly(this);
         setTransferWakeLock(false);
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf(startId);
@@ -143,22 +125,8 @@ public class SyncService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        try {
-            System.loadLibrary("ffi");
-        } catch (Throwable ignored) {
-            // 同 MainActivity：为 cffi 预加载 libffi
-        }
-        try {
-            if (!Python.isStarted()) {
-                Python.start(new AndroidPlatform(this));
-            }
-            Python python = Python.getInstance();
-            python.getModule("igsync_app")
-                    .callAttr("start", getApplicationContext());
-            python.getModule("igsync_app").callAttr("maybe_auto_start");
-        } catch (Throwable error) {
-            Log.e(TAG, "starting python engine failed", error);
-        }
+        PyBridge.startEngine(this);
+        PyBridge.maybeAutoStart(this);
         return START_STICKY;
     }
 
@@ -211,8 +179,7 @@ public class SyncService extends Service {
             return;
         }
         try {
-            PyObject module = Python.getInstance().getModule("igsync_app");
-            String raw = module.callAttr("notification_state").toString();
+            String raw = PyBridge.notificationState(this);
             if (raw == null || raw.isEmpty() || "{}".equals(raw)) {
                 return;
             }

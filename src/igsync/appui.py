@@ -1090,7 +1090,9 @@ try {
         --line:#e6e6e9; --hair:rgba(0,0,0,.09);
         --primary:#2563eb; --ok:#16a34a; --warn:#f59e0b; --danger:#dc2626;
         --r-card:16px; --r-ctl:12px; --s1:8px; --s2:12px; --s3:16px; --s4:24px;
-        --shadow:0 1px 2px rgba(0,0,0,.04); }
+        --shadow:0 1px 2px rgba(0,0,0,.04);
+        /* 动效语言：快反馈 / 视图过渡，遵循 Material 强调减速曲线 */
+        --ease-std:cubic-bezier(.2,0,0,1); --dur-fast:140ms; --dur-med:220ms; }
 /* 深色用蓝灰而非纯黑：纯黑高对比对畏光/暗光不友好（低对比模式研究）。
    深度用「色调叠加」表示而非阴影 —— 阴影在深色里几乎不可见，是渲染假象。 */
 :root[data-theme="dark"] { --bg:#131418; --card:#1c1d23; --card2:#232430;
@@ -1251,7 +1253,15 @@ input[type=number] { font-variant-numeric:tabular-nums; }
              display:flex; align-items:center; justify-content:center;
              font-size:17px; color:var(--muted); }
 .cloud-thumb { position:absolute; inset:0; width:100%; height:100%;
-               object-fit:cover; display:block; }
+               object-fit:cover; display:block; opacity:0;
+               transition:opacity var(--dur-med) ease; }
+.cloud-thumb.ready { opacity:1; }
+/* 缩略图未到位时的柔和骨架微光，加载完成或失败后立即撤掉 */
+.cloud-ico.loading::before { content:""; position:absolute; inset:0;
+  background:linear-gradient(100deg, transparent 18%,
+    color-mix(in srgb, var(--text) 9%, transparent) 50%, transparent 82%);
+  background-size:220% 100%; animation:shimmer 1.4s linear infinite; }
+@keyframes shimmer { from { background-position:220% 0; } to { background-position:-220% 0; } }
 .cloud-main { min-width:0; flex:1 1 auto; }
 .cloud-name { font-weight:600; word-break:break-all; }
 .cloud-sub { color:var(--muted); font-size:var(--fs-cap); margin-top:2px; }
@@ -1418,6 +1428,18 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .sheet-close { min-height:34px; padding:0 12px; font-size:var(--fs-cap);
   border-radius:99px; }
 .divider { height:1px; background:var(--line); margin:var(--s3) 0 var(--s1); border:0; }
+
+/* 视图切换与空态：短暂淡入上浮，给切换一个明确但不喧宾夺主的反馈 */
+.view-enter, .cloud-empty { animation:viewIn var(--dur-med) var(--ease-std) both; }
+@keyframes viewIn { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
+
+/* 无障碍：尊重系统「减少动态效果」；不确定进度条改为静态可见状态 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration:.01ms !important; animation-iteration-count:1 !important;
+    transition-duration:.01ms !important; scroll-behavior:auto !important; }
+  #progress.busy .bar { animation:none !important; width:100%; margin-left:0; opacity:.45; }
+}
 
 @media (max-width:400px) { .stat-cell .v { font-size:18px; } }
 </style>
@@ -2586,13 +2608,22 @@ document.addEventListener("keydown", (event) => {
 
 // ---- 底部导航：多视图切换 ---------------------------------------
 let currentView = "view-overview";
+function reduceMotion() {
+  return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+}
 function showView(wanted) {
   currentView = wanted;
   document.querySelectorAll(".tab").forEach((item) => {
     item.classList.toggle("on", item.dataset.view === wanted);
   });
   document.querySelectorAll(".view").forEach((view) => {
-    view.hidden = view.id !== wanted;
+    const on = view.id === wanted;
+    view.hidden = !on;
+    if (on && !reduceMotion()) {
+      view.classList.remove("view-enter");
+      void view.offsetWidth; // 强制重排，让连续切换也能重新播入场动效
+      view.classList.add("view-enter");
+    }
   });
   window.scrollTo({top: 0});
   if (wanted === "view-logs") {
@@ -2624,15 +2655,17 @@ let cloudLoading = false, cloudError = "";
 let thumbQueue = [], thumbActive = 0;
 function pumpThumbs() {
   while (thumbActive < 2 && thumbQueue.length) {
-    const { img, url } = thumbQueue.shift();
-    if (!img.isConnected) continue;
+    const { img, ico, url } = thumbQueue.shift();
+    if (!img.isConnected) { if (ico) ico.classList.remove("loading"); continue; }
     thumbActive++;
     let done = false;
     const finish = (remove) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (ico) ico.classList.remove("loading");
       if (remove) img.remove();
+      else img.classList.add("ready");
       thumbActive--;
       pumpThumbs();
     };
@@ -2680,7 +2713,8 @@ function renderCloud() {
       img.className = "cloud-thumb";
       img.alt = "";
       img.decoding = "async";
-      thumbQueue.push({ img, url: "/api/cloud/thumb?asset_id=" + encodeURIComponent(item.asset_id) });
+      ico.classList.add("loading");
+      thumbQueue.push({ img, ico, url: "/api/cloud/thumb?asset_id=" + encodeURIComponent(item.asset_id) });
       ico.appendChild(img);
     }
     const main = document.createElement("div"); main.className = "cloud-main";

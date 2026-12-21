@@ -24,9 +24,6 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.TextView;
 
-import com.chaquo.python.Python;
-import com.chaquo.python.android.AndroidPlatform;
-
 /**
  * Thin WebView shell around the local igsync dashboard.
  *
@@ -53,24 +50,9 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        // cffi 的 _cffi_backend.so 从 files/ 目录加载，依赖 libffi.so；
-        // 先按标准方式预加载，确保符号在本应用命名空间内可见
-        nativeLibDir = getApplicationInfo().nativeLibraryDir;
-        try {
-            System.loadLibrary("ffi");
-            libffiStatus = "已加载";
-            libffiDetail = "System.loadLibrary(\"ffi\") 成功";
-            Log.i(TAG, "libffi preloaded ok from " + nativeLibDir);
-        } catch (Throwable error) {
-            // 失败必须留痕，否则 dlopen 报错时无法判断是不是没加载上
-            libffiStatus = "加载失败";
-            libffiDetail = String.valueOf(error);
-            Log.e(TAG, "libffi preload failed: " + error, error);
-        }
-
-        if (!Python.isStarted()) {
-            Python.start(new AndroidPlatform(this));
-        }
+        // libffi 预加载与 Python 运行时初始化统一由 PyBridge 负责，
+        // 诊断结果回填到上面的静态字段供 /api/status 读取
+        PyBridge.ensureStarted(this);
 
         setContentView(R.layout.activity_main);
         webView = findViewById(R.id.webview);
@@ -79,7 +61,10 @@ public class MainActivity extends Activity {
         Button batteryBtn = findViewById(R.id.btn_battery);
         if (batteryBtn != null) {
             updateBatteryButton(batteryBtn);
-            batteryBtn.setOnClickListener(v -> openBatteryOptimizationSettings());
+            batteryBtn.setOnClickListener(v -> {
+                UiEffects.haptic(v, false);
+                openBatteryOptimizationSettings();
+            });
         }
 
         WebSettings settings = webView.getSettings();
@@ -147,12 +132,16 @@ public class MainActivity extends Activity {
         webView.addJavascriptInterface(new DirPickerBridge(), "AndroidBridge");
 
         Button grant = findViewById(R.id.btn_grant);
-        grant.setOnClickListener(v -> requestAppPermissions());
+        grant.setOnClickListener(v -> {
+            UiEffects.haptic(v, true);
+            requestAppPermissions();
+        });
 
         if (hasAllPermissions()) {
             openDashboard();
         } else {
             updatePermissionText();
+            UiEffects.fadeIn(permissionPanel, 260);
         }
     }
 
@@ -172,6 +161,7 @@ public class MainActivity extends Activity {
         public void pickDirectory(String jsCallback) {
             // JS 桥方法运行在非 UI 线程，启动 Activity 必须切回主线程
             runOnUiThread(() -> {
+                UiEffects.haptic(webView, false);
                 dirPickCallback = jsCallback;
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -389,9 +379,6 @@ public class MainActivity extends Activity {
     }
 
     private void openDashboard() {
-        permissionPanel.setVisibility(View.GONE);
-        webView.setVisibility(View.VISIBLE);
-
         Intent service = new Intent(this, SyncService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(service);
@@ -399,17 +386,15 @@ public class MainActivity extends Activity {
             startService(service);
         }
 
-        Python python = Python.getInstance();
-        String url = python.getModule("igsync_app")
-                .callAttr("start", getApplicationContext())
-                .toString();
-        webView.loadUrl(url);
+        String url = PyBridge.startEngine(this);
+        UiEffects.fadeSwap(permissionPanel, webView, () -> webView.loadUrl(url));
     }
 
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         if (webView != null && webView.getVisibility() == View.VISIBLE) {
+            UiEffects.haptic(webView, false);
             // 单页 Dashboard 没有 URL 历史，交给页面处理：
             // 先退回概览页，已在概览页则由 AndroidBridge.appFinish() 退出。
             webView.evaluateJavascript(

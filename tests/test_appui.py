@@ -412,11 +412,13 @@ def test_android_service_updates_notification_progress():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    service = (root / "android/app/src/main/java/com/aaaa5458/icloudgallery/SyncService.java").read_text(encoding="utf-8")
+    java_dir = root / "android/app/src/main/java/com/aaaa5458/icloudgallery"
+    service = (java_dir / "SyncService.java").read_text(encoding="utf-8")
+    bridge = (java_dir / "PyBridge.java").read_text(encoding="utf-8")
     manifest = (root / "android/app/src/main/AndroidManifest.xml").read_text(encoding="utf-8")
     strings = (root / "android/app/src/main/res/values/strings.xml").read_text(encoding="utf-8")
 
-    assert "notification_state" in service
+    assert "notification_state" in bridge and "PyBridge.notificationState" in service
     assert "setProgress" in service
     assert "PARTIAL_WAKE_LOCK" in service
     assert "FOREGROUND_SERVICE_IMMEDIATE" in service
@@ -755,3 +757,76 @@ def test_android_bridge_stop_transfers_and_auto_schedule(tmp_path, monkeypatch):
     monkeypatch.setattr(igsync_app, "schedule_auto_sync", lambda *a: seen.append(a) or True)
     assert igsync_app.ensure_auto_schedule() is True
     assert seen == [(24, False, True)]
+
+
+def test_android_py_bridge_encapsulates_engine_calls():
+    """Java 侧 Chaquopy 调用收敛到 PyBridge，Activity/Service/Worker 只面向语义 API。"""
+
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    java_dir = root / "android/app/src/main/java/com/aaaa5458/icloudgallery"
+    bridge = (java_dir / "PyBridge.java").read_text(encoding="utf-8")
+
+    for method in (
+        "ensureStarted(",
+        "startEngine(",
+        "maybeAutoStart(",
+        "stopSync(",
+        "stopTransfersOnly(",
+        "notificationState(",
+        "autoSyncAllowed(",
+        "callString(",
+        "callBool(",
+    ):
+        assert method in bridge, method
+    assert "Python.start(new AndroidPlatform(" in bridge
+    assert "mod.callAttr(name, args)" in bridge
+    assert "MainActivity.libffiStatus" in bridge  # 自检诊断字段不丢
+
+    for name in ("MainActivity.java", "SyncService.java", "SyncWorker.java"):
+        src = (java_dir / name).read_text(encoding="utf-8")
+        assert "Python.getInstance()" not in src, name
+        assert 'getModule("igsync_app")' not in src, name
+        assert "PyBridge." in src, name
+
+
+def test_android_ui_effects_and_adaptive_theme():
+    """原生动效尊重系统动画偏好，主题随浅/深色自适应并复用统一动画资源。"""
+
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    main = root / "android/app/src/main"
+    java_dir = main / "java/com/aaaa5458/icloudgallery"
+    effects = (java_dir / "UiEffects.java").read_text(encoding="utf-8")
+    activity = (java_dir / "MainActivity.java").read_text(encoding="utf-8")
+    themes = (main / "res/values/themes.xml").read_text(encoding="utf-8")
+    night_themes = (main / "res/values-night/themes.xml").read_text(encoding="utf-8")
+    colors = (main / "res/values/colors.xml").read_text(encoding="utf-8")
+    anim_dir = main / "res/anim"
+
+    assert "Settings.Global.ANIMATOR_DURATION_SCALE" in effects
+    assert ".animate()" in effects and "DecelerateInterpolator" in effects
+    assert "withEndAction(" in effects and "HapticFeedbackConstants.CONFIRM" in effects
+    assert "HapticFeedbackConstants.VIRTUAL_KEY" in effects
+    assert "UiEffects.fadeIn(" in activity and "UiEffects.fadeSwap(" in activity
+    assert "UiEffects.haptic(" in activity
+    assert "@style/IgsyncWindowAnim" in themes and "@anim/slide_in_up" in themes
+    assert "android:Theme.Material.NoActionBar" in night_themes
+    assert '<color name="brand_primary">' in colors and '<color name="window_bg">' in colors
+    assert len(list(anim_dir.glob("*.xml"))) >= 4
+
+
+def test_dashboard_motion_and_reduced_motion():
+    """Dashboard 视图切换/缩略图淡入具备统一动效语言并遵循减少动效偏好。"""
+
+    from igsync.appui import APP_PAGE
+
+    assert "--ease-std:cubic-bezier(.2,0,0,1)" in APP_PAGE
+    assert "@media (prefers-reduced-motion: reduce)" in APP_PAGE
+    assert ".view-enter" in APP_PAGE and "@keyframes viewIn" in APP_PAGE
+    assert "function reduceMotion()" in APP_PAGE and "view.offsetWidth" in APP_PAGE
+    assert ".cloud-thumb.ready" in APP_PAGE and "ico.classList.add(\"loading\")" in APP_PAGE
+    assert "img.classList.add(\"ready\")" in APP_PAGE and "@keyframes shimmer" in APP_PAGE
+    assert "#progress.busy .bar { animation:none !important" in APP_PAGE

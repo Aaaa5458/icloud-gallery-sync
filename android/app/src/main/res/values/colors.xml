@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- 品牌色与启动图标底色（与 Dashboard 主色对齐） -->
     <color name="ic_launcher_background">#2563EB</color>
+    <color name="brand_primary">#2563EB</color>
+    <color name="brand_primary_dark">#1D4ED8</color>
+    <color name="window_bg">#F6F6F7</color>
+    <color name="status_bar">#2563EB</color>
+    <color name="nav_bar">#FFFFFF</color>
+    <color name="on_brand">#FFFFFF</color>
 </resources>
