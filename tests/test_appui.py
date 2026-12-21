@@ -664,3 +664,94 @@ def test_gallery_java_excludes_trashed_pending_and_cache():
     assert "IS_TRASHED" in java and "IS_PENDING" in java
     assert "/android/data/" in java and "/.thumbnails/" in java
     assert "seen.add(path)" in java
+
+
+def test_android_foreground_service_complies_with_api35_timeout():
+    """Android 15 dataSync FGS 超时必须优雅收尾，BOOT_COMPLETED 不直接起 FGS。"""
+
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    java_dir = root / "android/app/src/main/java/com/aaaa5458/icloudgallery"
+    service = (java_dir / "SyncService.java").read_text(encoding="utf-8")
+    boot = (java_dir / "BootReceiver.java").read_text(encoding="utf-8")
+    scheduler = (java_dir / "SyncScheduler.java").read_text(encoding="utf-8")
+    worker = (java_dir / "SyncWorker.java").read_text(encoding="utf-8")
+
+    assert "public void onTimeout(int startId, int reason)" in service
+    assert "stopForeground(STOP_FOREGROUND_REMOVE)" in service
+    assert "stopSelf(startId)" in service
+    assert "FOREGROUND_SERVICE_TYPE_DATA_SYNC" in service
+    assert "Notification.Action.Builder" in service and "ACTION_STOP" in service
+    assert "RECEIVER_NOT_EXPORTED" in service
+
+    assert "SyncScheduler.scheduleOnBoot(context)" in boot
+    assert "startForegroundService" not in boot
+    assert "setRequiresCharging(chargingOnly)" in scheduler
+    assert "ExistingPeriodicWorkPolicy.KEEP" in scheduler
+    assert "NET_CAPABILITY_VALIDATED" in worker
+
+
+def test_android_webview_security_and_network_config():
+    """WebView 限制可信来源、JS 桥切回主线程、明文流量仅限本机 Dashboard。"""
+
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    main_dir = root / "android/app/src/main"
+    activity = (main_dir / "java/com/aaaa5458/icloudgallery/MainActivity.java").read_text(encoding="utf-8")
+    manifest = (main_dir / "AndroidManifest.xml").read_text(encoding="utf-8")
+    net_cfg = (main_dir / "res/xml/network_security_config.xml").read_text(encoding="utf-8")
+    from igsync.appui import APP_PAGE
+
+    assert "shouldOverrideUrlLoading" in activity and "isLocalDashboard" in activity
+    assert "runOnUiThread" in activity and "webView.destroy()" in activity
+    assert "appFinish()" in activity and "isIgnoringBatteryOptimizations" in activity
+    assert "READ_MEDIA_IMAGES" in manifest and "READ_MEDIA_VIDEO" in manifest
+    assert 'android:networkSecurityConfig="@xml/network_security_config"' in manifest
+    assert "usesCleartextTraffic" not in manifest
+    assert '<domain includeSubdomains="false">127.0.0.1</domain>' in net_cfg
+    assert 'cleartextTrafficPermitted="false"' in net_cfg
+    assert "function androidBack()" in APP_PAGE
+
+
+def test_android_bridge_stop_transfers_and_auto_schedule(tmp_path, monkeypatch):
+    """FGS 超时只停传输不注销调度；引擎启动时按配置对齐调度。"""
+
+    import importlib.util
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "igsync_app", root / "android/app/src/main/python/igsync_app.py"
+    )
+    igsync_app = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(igsync_app)
+
+    class Controller:
+        def __init__(self):
+            self.stopped = 0
+
+        def stop(self):
+            self.stopped += 1
+
+    old_server, old_ctx = igsync_app._server, igsync_app._context
+    try:
+        ctrl = Controller()
+        igsync_app._server = type("S", (), {"app": type("A", (), {"controller": ctrl})()})()
+        assert igsync_app.stop_transfers_only() is True
+        assert ctrl.stopped == 1
+    finally:
+        igsync_app._server, igsync_app._context = old_server, old_ctx
+
+    import igsync.config as cfg_mod
+
+    config, path = _make_config(tmp_path)
+    config.auto_sync = True
+    config.auto_charging_only = True
+    save_config(config, path)
+    seen = []
+    monkeypatch.setattr(cfg_mod, "ensure_config_file", lambda: path)
+    monkeypatch.setattr(igsync_app, "schedule_auto_sync", lambda *a: seen.append(a) or True)
+    assert igsync_app.ensure_auto_schedule() is True
+    assert seen == [(24, False, True)]

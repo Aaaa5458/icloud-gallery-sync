@@ -339,7 +339,15 @@ class AppWebApp(LoginWebApp):
             return
         try:
             if self.config.auto_sync:
-                hook(self.config.auto_interval_hours, self.config.auto_wifi_only)
+                try:
+                    hook(
+                        self.config.auto_interval_hours,
+                        self.config.auto_wifi_only,
+                        self.config.auto_charging_only,
+                    )
+                except TypeError:
+                    # 兼容只接受 (interval_hours, wifi_only) 的旧回调
+                    hook(self.config.auto_interval_hours, self.config.auto_wifi_only)
             elif self._on_auto_cancel is not None:
                 self._on_auto_cancel()
         except Exception as error:  # noqa: BLE001
@@ -2577,7 +2585,9 @@ document.addEventListener("keydown", (event) => {
 });
 
 // ---- 底部导航：多视图切换 ---------------------------------------
+let currentView = "view-overview";
 function showView(wanted) {
+  currentView = wanted;
   document.querySelectorAll(".tab").forEach((item) => {
     item.classList.toggle("on", item.dataset.view === wanted);
   });
@@ -2595,6 +2605,15 @@ function showView(wanted) {
 document.querySelectorAll(".tab").forEach((tab) => {
   tab.addEventListener("click", () => showView(tab.dataset.view));
 });
+
+// 安卓物理返回键：先关登录弹层、再退回概览页，已在概览页才退出应用
+function androidBack() {
+  if (!$("login-section").hidden) { closeLoginSheet(); return; }
+  if (currentView !== "view-overview") { showView("view-overview"); return; }
+  if (typeof AndroidBridge !== "undefined" && AndroidBridge.appFinish) {
+    AndroidBridge.appFinish();
+  }
+}
 
 // ---- iCloud 内容清单（只读状态库 + 按需缩略图） --------------------
 const CLOUD_PAGE = 40;

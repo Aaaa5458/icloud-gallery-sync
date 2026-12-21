@@ -37,10 +37,21 @@ public final class SyncScheduler {
      * @param wifiOnly      request an unmetered network constraint
      */
     public static void schedule(Context ctx, int intervalHours, boolean wifiOnly) {
+        schedule(ctx, intervalHours, wifiOnly, false);
+    }
+
+    /**
+     * Schedule with all three device-level constraints. Charging-only is a
+     * WorkManager constraint too, so the system won't wake the app on every
+     * interval just to have the Python policy reject it.
+     */
+    public static void schedule(
+            Context ctx, int intervalHours, boolean wifiOnly, boolean chargingOnly) {
         long hours = (intervalHours == 6 || intervalHours == 12) ? intervalHours : 24;
 
         Constraints.Builder builder = new Constraints.Builder()
-                .setRequiresBatteryNotLow(true);
+                .setRequiresBatteryNotLow(true)
+                .setRequiresCharging(chargingOnly);
         if (wifiOnly) {
             builder.setRequiredNetworkType(NetworkType.UNMETERED);
         } else {
@@ -55,7 +66,28 @@ public final class SyncScheduler {
         // REPLACE: interval / constraint changes must take effect immediately.
         WorkManager.getInstance(ctx)
                 .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.REPLACE, request);
-        Log.i(TAG, "scheduled: every " + hours + "h wifiOnly=" + wifiOnly);
+        Log.i(TAG, "scheduled: every " + hours + "h wifiOnly=" + wifiOnly
+                + " chargingOnly=" + chargingOnly);
+    }
+
+    /**
+     * Restore the periodic schedule after boot without overwriting the user's
+     * configured interval/constraints (Python aligns them on engine start).
+     * Android 15+ forbids launching a dataSync foreground service from
+     * BOOT_COMPLETED, so WorkManager is the compliant way to resume auto-sync.
+     */
+    public static void scheduleOnBoot(Context ctx) {
+        Constraints constraints = new Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiresBatteryNotLow(true)
+                .build();
+        PeriodicWorkRequest request = new PeriodicWorkRequest.Builder(
+                SyncWorker.class, 24, TimeUnit.HOURS)
+                .setConstraints(constraints)
+                .build();
+        WorkManager.getInstance(ctx)
+                .enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request);
+        Log.i(TAG, "boot: periodic schedule ensured (KEEP existing)");
     }
 
     /** Cancel auto-sync entirely (switch off, logout). */

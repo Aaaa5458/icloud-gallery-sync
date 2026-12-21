@@ -116,6 +116,9 @@ def start(context=None):
             server.start_background()
             _server = server
             logger.info("dashboard started at %s", server.url)
+            # 开机后（BootReceiver 只恢复了 WorkManager 周期任务）按当前设置
+            # 精确对齐调度，或直接取消，避免开关状态与服务不同步。
+            ensure_auto_schedule()
         return _server.url
 
 
@@ -172,7 +175,9 @@ def cancel_auto_schedule() -> bool:
         return False
 
 
-def schedule_auto_sync(interval_hours: int, wifi_only: bool) -> bool:
+def schedule_auto_sync(
+    interval_hours: int, wifi_only: bool, charging_only: bool = False
+) -> bool:
     """按当前子开关注册 WorkManager 周期任务。"""
 
     if _context is None:
@@ -181,9 +186,12 @@ def schedule_auto_sync(interval_hours: int, wifi_only: bool) -> bool:
         from java import jclass
 
         scheduler = jclass("com.aaaa5458.icloudgallery.SyncScheduler")
-        scheduler.schedule(_context, int(interval_hours), bool(wifi_only))
+        scheduler.schedule(
+            _context, int(interval_hours), bool(wifi_only), bool(charging_only)
+        )
         logger.info(
-            "auto-sync scheduled: every %sh wifiOnly=%s", interval_hours, wifi_only
+            "auto-sync scheduled: every %sh wifiOnly=%s chargingOnly=%s",
+            interval_hours, wifi_only, charging_only,
         )
         return True
     except Exception as error:  # noqa: BLE001
@@ -191,9 +199,34 @@ def schedule_auto_sync(interval_hours: int, wifi_only: bool) -> bool:
         return False
 
 
+def ensure_auto_schedule() -> bool:
+    """按磁盘配置对齐 WorkManager 调度（服务启动/开机恢复时调用）。"""
+
+    try:
+        from igsync.config import load_config
+
+        config = load_config(_ensure_config())
+        if not config.auto_sync:
+            return cancel_auto_schedule()
+        return schedule_auto_sync(
+            config.auto_interval_hours,
+            config.auto_wifi_only,
+            config.auto_charging_only,
+        )
+    except Exception as error:  # noqa: BLE001
+        logger.info("ensure_auto_schedule failed: %s", error)
+        return False
+
+
 def stop_sync() -> bool:
     # 停止自动同步要一并注销周期任务，否则下次 tick 还会拉起
     cancel_auto_schedule()
+    return stop_transfers_only()
+
+
+def stop_transfers_only() -> bool:
+    """只停止当前传输，保留自动同步周期任务（Android 15 FGS 超时收尾用）。"""
+
     if _server is None:
         return False
     try:

@@ -2,6 +2,38 @@
 
 本项目遵循语义化版本。安卓 APK 与 Python 包版本号保持一致。
 
+## 0.3.24 — 2026-12-21
+
+**核心**：按 Android 官方规范系统梳理并升级前台服务、后台调度、WebView、权限与网络安全接口。
+
+### 修改
+
+- **Android 15 `dataSync` 前台服务超时合规**：`SyncService` 实现 API 35 的
+  `onTimeout(int, int)`，到时立即停止当前传输（保留 WorkManager 自动同步调度）、
+  释放唤醒锁并 `stopForeground(STOP_FOREGROUND_REMOVE)` + `stopSelf()`，避免
+  `RemoteServiceException` 崩溃；`startForeground()` 显式传入
+  `FOREGROUND_SERVICE_TYPE_DATA_SYNC`；
+- **通知栏停止同步**：新增 `Notification.Action` + `PendingIntent.getBroadcast`，
+  动态注册仅本应用可见的 `RECEIVER_NOT_EXPORTED` 广播，不打开应用即可停止当前传输；
+- **开机恢复合规**：`BootReceiver` 不再从 `BOOT_COMPLETED` 直接启动 `dataSync`
+  前台服务（Android 15+ 禁止），改为 `SyncScheduler.scheduleOnBoot()` 以 `KEEP`
+  策略恢复 WorkManager 周期任务；引擎启动时由 `ensure_auto_schedule()` 按当前设置
+  精确对齐调度；
+- **WorkManager 约束与网络判断**：充电限制下放到 `setRequiresCharging()`，避免无效唤醒；
+  `SyncWorker` 判定不计费网络时同时要求 `NET_CAPABILITY_INTERNET` 与
+  `NET_CAPABILITY_VALIDATED`；
+- **WebView 安全与生命周期**：`shouldOverrideUrlLoading()` 只允许本机 Dashboard
+  （`127.0.0.1`/`localhost`），外链交系统浏览器；`DirPickerBridge` 回调切回 UI 线程；
+  新增 `androidBack()` 让物理返回键先关登录层/退回概览页，再经 `AndroidBridge.appFinish()`
+  退出；`onDestroy()` 移除并 `destroy()` WebView 防内存泄漏；
+- **网络安全配置**：以 `res/xml/network_security_config.xml` 取代全局
+  `usesCleartextTraffic="true"`，明文仅限本机 Dashboard，与 iCloud 的通信仍强制 HTTPS；
+- **权限与相册清单**：补齐 Android 13+ `READ_MEDIA_IMAGES` / `READ_MEDIA_VIDEO`
+  细粒度媒体权限；用 `PowerManager.isIgnoringBatteryOptimizations()` 显示真实电池
+  白名单状态；MediaStore 查询按 `DATE_ADDED DESC` 排序，与系统相册时间流一致；
+- **测试与校验**：新增前台服务超时合规、通知动作、开机调度、WebView 安全与网络配置、
+  Android 桥接等回归测试，共 203 项离线测试通过。
+
 ## 0.3.23 — 2026-12-21
 
 **核心**：查清并收敛「待上传 143」的来源，修复「云端」页一直停在加载中。

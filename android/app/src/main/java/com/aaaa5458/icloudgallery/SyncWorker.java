@@ -90,8 +90,11 @@ public class SyncWorker extends Worker {
             if (caps == null) {
                 return false;
             }
-            // NOT_METERED = Wi-Fi / 以太网等不计费网络，正是「仅 Wi-Fi」要的语义
-            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+            // NOT_METERED = Wi-Fi / 以太网等不计费网络，正是「仅 Wi-Fi」要的语义；
+            // 同时要求可用且已联网，避免连上没有互联网的 Wi-Fi 时误判为可同步
+            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
         }
         return false;
     }

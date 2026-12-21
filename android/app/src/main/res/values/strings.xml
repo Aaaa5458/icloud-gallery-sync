@@ -19,4 +19,6 @@
     <string name="notify_verify_title">相镜 · 正在校验下载文件</string>
     <string name="notify_verifying">正在校验文件内容…</string>
     <string name="notify_preparing">准备中…</string>
+    <string name="notify_stop">停止同步</string>
+    <string name="permission_battery_on">电池优化已关闭（后台保活正常）</string>
 </resources>

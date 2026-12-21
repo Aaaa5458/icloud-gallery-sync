@@ -65,7 +65,10 @@ public final class GalleryMedia {
         }
         Cursor cursor = null;
         try {
-            cursor = context.getContentResolver().query(uri, columns, null, null, null);
+            // 按加入时间倒序，与系统相册的时间流顺序一致
+            cursor = context.getContentResolver().query(
+                    uri, columns, null, null,
+                    MediaStore.MediaColumns.DATE_ADDED + " DESC");
             if (cursor == null) {
                 return;
             }

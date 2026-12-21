@@ -3,9 +3,16 @@ package com.aaaa5458.icloudgallery;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.os.Build;
 
-/** Restarts the sync service after a reboot. */
+/**
+ * Resumes automatic sync after a reboot.
+ *
+ * Starting a {@code dataSync} foreground service directly from BOOT_COMPLETED
+ * is forbidden for apps targeting Android 15+ and throws
+ * {@code ForegroundServiceStartNotAllowedException}. Instead we ensure the
+ * WorkManager periodic schedule exists; when its constraints are met,
+ * {@link SyncWorker} starts {@link SyncService} from a legitimate context.
+ */
 public class BootReceiver extends BroadcastReceiver {
 
     @Override
@@ -13,11 +20,6 @@ public class BootReceiver extends BroadcastReceiver {
         if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
             return;
         }
-        Intent service = new Intent(context, SyncService.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(service);
-        } else {
-            context.startService(service);
-        }
+        SyncScheduler.scheduleOnBoot(context);
     }
 }

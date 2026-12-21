@@ -5,7 +5,12 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ServiceInfo;
+import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -34,6 +39,8 @@ public class SyncService extends Service {
 
     private static final String TAG = "igsync.service";
     public static final String CHANNEL_ID = "igsync_sync";
+    /** 通知栏「停止同步」动作的本地广播，只在本进程内接收。 */
+    public static final String ACTION_STOP = "com.aaaa5458.icloudgallery.STOP_SYNC";
     private static final int NOTIFY_ID = 1;
     private static final long POLL_MS = 1000L;
 
@@ -41,6 +48,7 @@ public class SyncService extends Service {
     private Handler pollHandler;
     private PowerManager.WakeLock wakeLock;
     private String lastNotifyKey = "";
+    private BroadcastReceiver stopReceiver;
 
     private final Runnable pollRunnable = new Runnable() {
         @Override
@@ -67,17 +75,70 @@ public class SyncService extends Service {
                 getString(R.string.notify_title),
                 getString(R.string.notify_text),
                 "", false, false, 0, 0);
-        startForeground(NOTIFY_ID, initial);
+        // Android 10+ 明确声明前台服务类型，与 Manifest 的 dataSync 对应
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFY_ID, initial,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        } else {
+            startForeground(NOTIFY_ID, initial);
+        }
         lastNotifyKey = notifyKey(
                 getString(R.string.notify_title),
                 getString(R.string.notify_text),
                 "", false, false, 0, 0);
+
+        // 通知栏「停止同步」按钮：动态注册、仅本应用可见的广播
+        stopReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (!ACTION_STOP.equals(intent.getAction())) {
+                    return;
+                }
+                try {
+                    Python python = Python.getInstance();
+                    if (python != null) {
+                        python.getModule("igsync_app").callAttr("stop_sync");
+                    }
+                } catch (Throwable error) {
+                    Log.w(TAG, "stop from notification failed: " + error);
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(ACTION_STOP);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(stopReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(stopReceiver, filter);
+        }
 
         pollThread = new HandlerThread("igsync-notify");
         pollThread.start();
         pollHandler = new Handler(pollThread.getLooper());
         // onStartCommand 里才启动 Python，稍等一拍再开始轮询
         pollHandler.postDelayed(pollRunnable, 1200L);
+    }
+
+    /**
+     * Android 15 (API 35) 起，dataSync 前台服务在 24 小时内最多运行 6 小时，
+     * 到时系统会回调此方法并只允许几秒内收尾；不调用 stopSelf() 会触发
+     * RemoteServiceException 崩溃。这里立即停止传输、释放唤醒锁并结束服务，
+     * 自动同步周期任务（WorkManager）不受影响，下个周期可继续。
+     */
+    @Override
+    public void onTimeout(int startId, int reason) {
+        Log.w(TAG, "dataSync foreground timeout (startId=" + startId
+                + ", reason=" + reason + "), stopping gracefully");
+        try {
+            Python python = Python.getInstance();
+            if (python != null) {
+                python.getModule("igsync_app").callAttr("stop_transfers_only");
+            }
+        } catch (Throwable error) {
+            Log.w(TAG, "stop transfers on timeout failed: " + error);
+        }
+        setTransferWakeLock(false);
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf(startId);
     }
 
     @Override
@@ -127,6 +188,14 @@ public class SyncService extends Service {
         }
         pollHandler = null;
         pollThread = null;
+        if (stopReceiver != null) {
+            try {
+                unregisterReceiver(stopReceiver);
+            } catch (Throwable ignored) {
+                // 已经注销或从未注册
+            }
+            stopReceiver = null;
+        }
         setTransferWakeLock(false);
         super.onDestroy();
     }
@@ -279,6 +348,13 @@ public class SyncService extends Service {
         if (showProgress) {
             builder.setProgress(max, value, indeterminate);
         }
+        // 通知栏直接停止传输，无需打开应用
+        Intent stop = new Intent(ACTION_STOP).setPackage(getPackageName());
+        PendingIntent stopIntent = PendingIntent.getBroadcast(this, 1, stop,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        builder.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(this, R.drawable.ic_notification),
+                getString(R.string.notify_stop), stopIntent).build());
         return builder.build();
     }
 

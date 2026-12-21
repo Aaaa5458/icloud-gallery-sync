@@ -18,8 +18,15 @@
 
 ## 当前状态
 
-0.3.23：
+0.3.24：
 
+- **对齐 Android 15/16 前台服务与后台规范（0.3.24）**：`dataSync` 前台服务
+  实现 `onTimeout()` 超时优雅收尾（避免系统崩溃）、通知栏增加「停止同步」按钮、
+  开机不再直接拉起 dataSync 前台服务而改用 WorkManager 周期调度；充电限制直接作为
+  WorkManager 约束，网络判断增加已验证联网校验；
+- **WebView 与网络安全加固（0.3.24）**：WebView 仅允许加载本机 Dashboard，外链交系统
+  浏览器；JS 桥切回主线程、退出时销毁 WebView；明文 HTTP 仅限 `127.0.0.1`/`localhost`；
+  补全 Android 13+ 细粒度媒体权限与电池优化白名单状态显示；返回键先退回概览页；
 - **待上传来源透明、云端不再无限加载（0.3.23）**：开启「仅上传系统相册内容」时，
   待上传严格按当前系统相册清单统计并清理旧版全目录扫描残留，概览页与预览结果显示
   上传来源（清单项数 / 目录数）；系统相册清单会排除回收站、未写完与应用缓存；
@@ -186,7 +193,7 @@ igsync init --apple-id you@example.com --region cn
 ```
 
 也可以从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud_gallery_sync-0.3.23-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
+`icloud_gallery_sync-0.3.24-py3-none-any.whl` 后 `pip install` 这个文件；两种安装方式
 得到的命令都是 `igsync`。
 
 `region` 可选 `auto` / `cn` / `global`。中国大陆账号请显式使用 `cn`。`auto` 只是沿用
@@ -245,7 +252,7 @@ igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
 ### 方式一：直接安装 App（推荐）
 
 从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud-gallery-sync-v0.3.23-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
+`icloud-gallery-sync-v0.3.24-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
 首次启动会引导你授权：
 
 - **所有文件访问**：读写手机相册目录（`/sdcard/DCIM`、`/sdcard/Pictures`）；

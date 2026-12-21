@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  只对本机 Dashboard（127.0.0.1 / localhost）放开明文 HTTP。
+  与 iCloud 的全部通信仍强制 HTTPS，避免全局 usesCleartextTraffic="true"
+  把整个 App 暴露在明文流量风险下。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

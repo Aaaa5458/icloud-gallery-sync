@@ -9,12 +9,15 @@ import android.os.Build;
 import android.os.Bundle;
 import android.content.res.Configuration;
 import android.os.Environment;
+import android.os.PowerManager;
 import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.View;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -73,8 +76,9 @@ public class MainActivity extends Activity {
         webView = findViewById(R.id.webview);
         permissionPanel = findViewById(R.id.permission_panel);
         // 电池优化引导（可选）：不挡主流程，用户点了才跳设置
-        View batteryBtn = findViewById(R.id.btn_battery);
+        Button batteryBtn = findViewById(R.id.btn_battery);
         if (batteryBtn != null) {
+            updateBatteryButton(batteryBtn);
             batteryBtn.setOnClickListener(v -> openBatteryOptimizationSettings());
         }
 
@@ -85,7 +89,35 @@ public class MainActivity extends Activity {
         settings.setBuiltInZoomControls(false);
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
-        webView.setWebViewClient(new WebViewClient());
+        // 安全约束：带 JS 桥的 WebView 只允许加载本机 Dashboard，
+        // 外部链接一律交给系统浏览器，避免不可信网页接触 AndroidBridge。
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(
+                    WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (isLocalDashboard(uri)) {
+                    return false;
+                }
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                } catch (Exception error) {
+                    Log.w(TAG, "open external url failed: " + uri);
+                }
+                return true;
+            }
+
+            @Override
+            public void onReceivedError(
+                    WebView view, WebResourceRequest request, WebResourceError error) {
+                super.onReceivedError(view, request, error);
+                if (request.isForMainFrame()) {
+                    Log.e(TAG, "dashboard load failed: " + request.getUrl()
+                            + " code=" + error.getErrorCode()
+                            + " desc=" + error.getDescription());
+                }
+            }
+        });
         // 文件选择器：SAF 目录选择走下方的 AndroidBridge，这里是 <input type=file>
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -124,21 +156,40 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static boolean isLocalDashboard(Uri uri) {
+        if (uri == null) {
+            return false;
+        }
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        return "http".equalsIgnoreCase(scheme)
+                && ("127.0.0.1".equals(host) || "localhost".equals(host));
+    }
+
     /** 由页面调用：拉起系统目录选择器，结果经 onDirPicked 回写。 */
     public class DirPickerBridge {
         @android.webkit.JavascriptInterface
         public void pickDirectory(String jsCallback) {
-            dirPickCallback = jsCallback;
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-            try {
-                startActivityForResult(intent, REQ_PICK_DIR);
-            } catch (Exception error) {
-                Log.e(TAG, "tree picker failed: " + error);
-                dirPickCallback = null;
-            }
+            // JS 桥方法运行在非 UI 线程，启动 Activity 必须切回主线程
+            runOnUiThread(() -> {
+                dirPickCallback = jsCallback;
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                try {
+                    startActivityForResult(intent, REQ_PICK_DIR);
+                } catch (Exception error) {
+                    Log.e(TAG, "tree picker failed: " + error);
+                    dirPickCallback = null;
+                }
+            });
+        }
+
+        /** 页面在概览页按下返回键时调用，由 Activity 在主线程结束自己。 */
+        @android.webkit.JavascriptInterface
+        public void appFinish() {
+            runOnUiThread(MainActivity.this::finish);
         }
     }
 
@@ -257,6 +308,19 @@ public class MainActivity extends Activity {
         } else {
             text.setText(R.string.permission_explain_notify);
         }
+        Button batteryBtn = findViewById(R.id.btn_battery);
+        if (batteryBtn != null) {
+            updateBatteryButton(batteryBtn);
+        }
+    }
+
+    /** 用 PowerManager 查询真实白名单状态，而不是让用户盲目去设置页猜。 */
+    private void updateBatteryButton(Button button) {
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        boolean ignored = pm != null
+                && pm.isIgnoringBatteryOptimizations(getPackageName());
+        button.setText(ignored
+                ? R.string.permission_battery_on : R.string.permission_battery);
     }
 
     /** 跳到系统电池优化设置，让用户把本应用加白名单，避免后台被杀。 */
@@ -285,8 +349,14 @@ public class MainActivity extends Activity {
             return;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // 通知 + 细粒度媒体权限（Android 13+ MediaStore 的规范权限，
+            // 与「所有文件访问」互补，提升不同 ROM 上读取相册的兼容性）
             requestPermissions(
-                    new String[] {Manifest.permission.POST_NOTIFICATIONS}, 2);
+                    new String[] {
+                        Manifest.permission.POST_NOTIFICATIONS,
+                        Manifest.permission.READ_MEDIA_IMAGES,
+                        Manifest.permission.READ_MEDIA_VIDEO
+                    }, 2);
         } else {
             requestPermissions(
                     new String[] {Manifest.permission.WRITE_EXTERNAL_STORAGE}, 2);
@@ -337,11 +407,30 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            super.onBackPressed();
+        if (webView != null && webView.getVisibility() == View.VISIBLE) {
+            // 单页 Dashboard 没有 URL 历史，交给页面处理：
+            // 先退回概览页，已在概览页则由 AndroidBridge.appFinish() 退出。
+            webView.evaluateJavascript(
+                    "typeof androidBack === 'function' && androidBack();", null);
+            return;
         }
+        super.onBackPressed();
+    }
+
+    @Override
+    protected void onDestroy() {
+        // WebView 基于 Chromium，持有大量原生内存；移除父容器并显式销毁，
+        // 避免 Activity 内存泄漏（官方文档要求）。
+        if (webView != null) {
+            android.view.ViewGroup parent = (android.view.ViewGroup) webView.getParent();
+            if (parent != null) {
+                parent.removeView(webView);
+            }
+            webView.destroy();
+            webView = null;
+        }
+        super.onDestroy();
     }
 }
