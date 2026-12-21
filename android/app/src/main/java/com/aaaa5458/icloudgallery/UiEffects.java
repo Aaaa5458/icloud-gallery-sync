@@ -84,6 +84,9 @@ public final class UiEffects {
         if (onShown != null) {
             onShown.run();
         }
+        // 无论权限页当前是否可见，都要先把目标视图显出来，
+        // 否则 GONE 的 WebView 即使 alpha 动画到 1 也仍是空白页
+        show.setVisibility(View.VISIBLE);
         if (hide != null && hide.getVisibility() == View.VISIBLE) {
             hide.animate()
                     .alpha(0f)
@@ -95,8 +98,6 @@ public final class UiEffects {
                         hide.setTranslationY(0f);
                     })
                     .start();
-        } else {
-            show.setVisibility(View.VISIBLE);
         }
         fadeIn(show, DEFAULT_DURATION_MS);
     }

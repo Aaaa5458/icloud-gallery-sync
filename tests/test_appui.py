@@ -830,3 +830,25 @@ def test_dashboard_motion_and_reduced_motion():
     assert ".cloud-thumb.ready" in APP_PAGE and "ico.classList.add(\"loading\")" in APP_PAGE
     assert "img.classList.add(\"ready\")" in APP_PAGE and "@keyframes shimmer" in APP_PAGE
     assert "#progress.busy .bar { animation:none !important" in APP_PAGE
+
+
+def test_fade_swap_always_shows_target_view():
+    """权限页仍可见时也必须把目标视图设为 VISIBLE，否则 GONE 的 WebView 会白屏。"""
+
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    effects = (
+        root
+        / "android/app/src/main/java/com/aaaa5458/icloudgallery/UiEffects.java"
+    ).read_text(encoding="utf-8")
+    match = re.search(r"public static void fadeSwap\((.*?)\n    \}", effects, re.S)
+    assert match, "fadeSwap not found"
+    body = match.group(1)
+    assert "show.setVisibility(View.VISIBLE);" in body
+    # 不能只写在 else 分支里：权限页可见时 else 不会执行，WebView 会一直 GONE
+    assert "} else {\n            show.setVisibility(View.VISIBLE);" not in body
+    assert body.index("show.setVisibility(View.VISIBLE);") < body.index(
+        "fadeIn(show, DEFAULT_DURATION_MS)"
+    )

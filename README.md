@@ -18,8 +18,10 @@
 
 ## 当前状态
 
-0.3.25：
+0.3.26：
 
+- **修复启动白屏（0.3.26）**：权限已授予时权限页→Dashboard 过渡会让 WebView
+  保持不可见，启动后只剩空白；现已在过渡前无条件显示目标视图；
 - **应用美化与动效（0.3.25）**：品牌色板与浅/深色主题自适应，权限引导页图标与层次优化；
   原生动效遵循系统动画时长偏好并辅以轻量触觉反馈，Dashboard 补全视图切换与云端缩略图淡入，
   尊重「减少动态效果」无障碍设置；
@@ -257,7 +259,7 @@ igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
 ### 方式一：直接安装 App（推荐）
 
 从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud-gallery-sync-v0.3.25-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
+`icloud-gallery-sync-v0.3.26-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
 首次启动会引导你授权：
 
 - **所有文件访问**：读写手机相册目录（`/sdcard/DCIM`、`/sdcard/Pictures`）；
