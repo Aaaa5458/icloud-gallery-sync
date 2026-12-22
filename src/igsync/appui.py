@@ -2893,6 +2893,7 @@ async function loadCloud(reset) {
 
 // ---- 云端条目全屏查看器 -----------------------------------------------
 let viewerIndex = -1;
+let viewerTimer = null;
 function viewerItem() {
   return viewerIndex >= 0 && viewerIndex < cloudItems.length ? cloudItems[viewerIndex] : null;
 }
@@ -2900,25 +2901,46 @@ function renderViewer() {
   const stage = $("viewer-stage");
   const item = viewerItem();
   if (!item) { closeViewer(); return; }
+  if (viewerTimer) { clearTimeout(viewerTimer); viewerTimer = null; }
   $("viewer-title").textContent = item.filename || item.asset_id || "";
   // 清掉上一条的媒体元素与提示，保留左右导航按钮
   Array.from(stage.querySelectorAll("img, video, .viewer-hint")).forEach((el) => el.remove());
   if (!item.asset_id) return;
   const url = "/api/cloud/preview?asset_id=" + encodeURIComponent(item.asset_id);
+  const clearHint = () => {
+    const old = stage.querySelector(".viewer-hint");
+    if (old) old.remove();
+  };
+  showViewerHint("正在加载云端内容…");
+  let timedOut = false;
+  viewerTimer = setTimeout(() => {
+    timedOut = true;
+    showViewerHint("云端读取超时，请点「同步一次」下载到本地后用系统相册查看");
+  }, 25000);
   if (item.media_type === "video") {
     const video = document.createElement("video");
     video.controls = true;
     video.autoplay = false;
     video.preload = "metadata";
+    video.onloadedmetadata = () => { if (viewerTimer) { clearTimeout(viewerTimer); viewerTimer = null; } clearHint(); };
+    video.onerror = () => {
+      if (timedOut) return;
+      if (viewerTimer) { clearTimeout(viewerTimer); viewerTimer = null; }
+      showViewerHint("视频无法在线播放，请点「同步一次」下载到本地后用系统相册查看");
+    };
     video.src = url;
-    video.onerror = () => showViewerHint("视频无法在线播放，请同步到本地后用系统相册查看");
     stage.insertBefore(video, $("viewer-prev"));
   } else {
     const img = document.createElement("img");
     img.alt = "";
     img.decoding = "async";
+    img.onload = () => { if (viewerTimer) { clearTimeout(viewerTimer); viewerTimer = null; } clearHint(); };
+    img.onerror = () => {
+      if (timedOut) return;
+      if (viewerTimer) { clearTimeout(viewerTimer); viewerTimer = null; }
+      showViewerHint("这张图片暂时无法加载，请稍后重试，或点「同步一次」下载到本地后查看");
+    };
     img.src = url;
-    img.onerror = () => showViewerHint("这张图片暂时无法加载，请稍后重试");
     stage.insertBefore(img, $("viewer-prev"));
   }
 }
@@ -2936,6 +2958,7 @@ function openViewer(index) {
   renderViewer();
 }
 function closeViewer() {
+  if (viewerTimer) { clearTimeout(viewerTimer); viewerTimer = null; }
   $("cloud-viewer").hidden = true;
   const stage = $("viewer-stage");
   const playing = stage.querySelector("video");

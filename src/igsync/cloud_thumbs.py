@@ -15,6 +15,7 @@ import os
 import sqlite3
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,127 @@ _asset_locks: dict[str, threading.Lock] = {}
 _backend_lock = threading.Lock()
 _backends: dict[int, PyiCloudBackend] = {}
 _download_sema = threading.Semaphore(2)
+# 单张失败退避：iCloud 限流/超时时不要对同一资产反复发起请求
+_failed_guard = threading.Lock()
+_failed_at: dict[str, float] = {}
+_FAIL_COOLDOWN = 60.0
+# 全局熔断：连续多张失败说明 iCloud/CDN 整体受限，短暂停止所有对外请求，
+# 保护本地 HTTP 服务（/api/status、/api/cloud 才不会跟着 20 秒超时）。
+_CIRCUIT_FAILURES = 6
+_CIRCUIT_COOLDOWN = 30.0
+_consecutive_failures = 0
+_circuit_open_until = 0.0
+
+
+def _should_skip(asset_id: str) -> bool:
+    now = time.monotonic()
+    with _failed_guard:
+        if _circuit_open_until > now:
+            return True
+        until = _failed_at.get(asset_id, 0.0)
+        if until > now:
+            return True
+        _failed_at.pop(asset_id, None)
+        return False
+
+
+def _mark_failed(asset_id: str) -> None:
+    global _consecutive_failures, _circuit_open_until
+    with _failed_guard:
+        now = time.monotonic()
+        _failed_at[asset_id] = now + _FAIL_COOLDOWN
+        _consecutive_failures += 1
+        if _consecutive_failures >= _CIRCUIT_FAILURES:
+            _circuit_open_until = now + _CIRCUIT_COOLDOWN
+            _consecutive_failures = 0
+            logger.info("云端媒体连续失败，熔断 %.0f 秒以保护本地服务", _CIRCUIT_COOLDOWN)
+        if len(_failed_at) > 512:
+            cutoff = now
+            for key in [k for k, v in _failed_at.items() if v <= cutoff]:
+                _failed_at.pop(key, None)
+
+
+def _mark_ok(asset_id: str) -> None:
+    global _consecutive_failures
+    with _failed_guard:
+        _failed_at.pop(asset_id, None)
+        _consecutive_failures = 0
+
+
+def _fetch_resource_bytes(
+    backend: Any,
+    asset_id: str,
+    keys: tuple[str, ...],
+    max_bytes: int,
+    *,
+    size_limits: dict[str, int] | None = None,
+    accept: Any,
+) -> tuple[bytes, str, str] | None:
+    """优先走全库资源索引直接下载（零按 ID query）；老后端回退单条查询。
+
+    ``accept(data, filename)`` 返回识别出的 Content-Type 或 ``None``；
+    魔数不符（如视频封面是 MP4）就继续试下一个资源键。
+    返回 ``(字节, Content-Type, 文件名)``。
+    """
+
+    has_index = callable(getattr(backend, "photo_resources", None)) and callable(
+        getattr(backend, "download_url", None)
+    )
+    if has_index:
+        looked = backend.photo_resources(asset_id)
+        if looked is None:
+            return None
+        filename, resources = looked
+        errors: list[str] = []
+        for key in keys:
+            entry = resources.get(key)
+            if not entry or not entry.get("url"):
+                continue
+            size = entry.get("size")
+            limit = (size_limits or {}).get(key, max_bytes)
+            if isinstance(size, int) and size > limit:
+                continue
+            try:
+                with tempfile.TemporaryDirectory(prefix="igsync-media-") as tmpdir:
+                    target = Path(tmpdir) / "media.bin"
+                    backend.download_url(entry["url"], target, max_bytes=limit)
+                    data = target.read_bytes()
+                ctype = accept(data, filename)
+                if ctype:
+                    return data, ctype, filename
+            except Exception as exc:  # noqa: BLE001 - 单个资源失败继续试下一个键
+                errors.append(f"{key}:{exc}")
+        if errors:
+            logger.info("云端资源下载失败 %s：%s", asset_id, "; ".join(errors[:3]))
+        return None
+    # 兼容未提供全库索引的旧后端（含单元测试替身）
+    photo = backend._get_photo(asset_id)
+    if photo is None:
+        return None
+    resources = dict(getattr(photo, "resources", {}) or {})
+    filename = str(getattr(photo, "filename", "") or "")
+    errors = []
+    for key in keys:
+        resource = resources.get(key)
+        size = getattr(resource, "size", None)
+        limit = (size_limits or {}).get(key, max_bytes)
+        if isinstance(size, int) and size > limit:
+            continue
+        try:
+            with tempfile.TemporaryDirectory(prefix="igsync-media-") as tmpdir:
+                target = Path(tmpdir) / "media.bin"
+                backend.download(asset_id, key, target)
+                if not target.is_file():
+                    continue
+                data = target.read_bytes()
+            ctype = accept(data, filename)
+            if ctype:
+                return data, ctype, filename
+        except Exception as exc:  # noqa: BLE001 - 单个资源失败继续试下一个键
+            errors.append(f"{key}:{exc}")
+    if errors:
+        logger.info("云端资源下载失败 %s：%s", asset_id, "; ".join(errors[:3]))
+    return None
 
 
 def _backend_for(config: Config, api: Any) -> PyiCloudBackend:
@@ -252,6 +374,8 @@ def get_cloud_thumb(
                 return data, ctype
         except OSError:
             pass
+    if _should_skip(asset_id):
+        return None
     with _asset_lock(asset_id):
         # 并发请求可能在等待锁期间已经写入缓存
         if cache.is_file():
@@ -265,35 +389,28 @@ def get_cloud_thumb(
         backend = _backend_for(config, api)
         with _download_sema:
             try:
-                photo = backend._get_photo(asset_id)
+                limits = {
+                    key: (_MAX_ORIGINAL_BYTES if key == "original" else _MAX_BYTES)
+                    for key in _THUMB_KEYS
+                }
+                fetched = _fetch_resource_bytes(
+                    backend,
+                    asset_id,
+                    _THUMB_KEYS,
+                    _MAX_BYTES,
+                    size_limits=limits,
+                    accept=lambda data, _name: _image_content_type(data),
+                )
             except Exception as exc:  # noqa: BLE001 - 单张失败不影响清单
                 logger.info("云端缩略图读取失败 %s：%s", asset_id, exc)
+                _mark_failed(asset_id)
                 return None
-            resources = dict(getattr(photo, "resources", {}) or {})
-            errors: list[str] = []
-            for key in _THUMB_KEYS:
-                resource = resources.get(key)
-                size = getattr(resource, "size", None)
-                limit = _MAX_ORIGINAL_BYTES if key == "original" else _MAX_BYTES
-                if isinstance(size, int) and size > limit:
-                    continue
-                try:
-                    with tempfile.TemporaryDirectory(prefix="igsync-thumb-") as tmpdir:
-                        target = Path(tmpdir) / "thumb.bin"
-                        backend.download(asset_id, key, target)
-                        if not target.is_file():
-                            continue
-                        data = target.read_bytes()
-                    ctype = _image_content_type(data)
-                    if ctype:
-                        _save_cache(cache, data)
-                        return data, ctype
-                except Exception as exc:  # noqa: BLE001 - 单张失败不影响清单
-                    errors.append(f"{key}:{exc}")
-            if errors:
-                logger.info(
-                    "云端缩略图下载失败 %s：%s", asset_id, "; ".join(errors[:3])
-                )
+            if fetched is not None:
+                data, ctype, _ = fetched
+                _save_cache(cache, data)
+                _mark_ok(asset_id)
+                return data, ctype
+        _mark_failed(asset_id)
         return None
 
 
@@ -317,37 +434,26 @@ def get_cloud_preview(
                 return data, ctype, local.suffix.lower().lstrip(".")
         except OSError:
             pass
+    if _should_skip(asset_id):
+        return None
     backend = _backend_for(config, api)
     with _download_sema:
         try:
-            photo = backend._get_photo(asset_id)
+            # 原图优先（用户点开就是要看清楚）；原图缺失再退中图/封面。
+            fetched = _fetch_resource_bytes(
+                backend,
+                asset_id,
+                ("original", "medium", "original_video", "medium_video", "thumb_image"),
+                _MAX_PREVIEW_BYTES,
+                accept=lambda data, name: _media_content_type(data, name),
+            )
         except Exception as exc:  # noqa: BLE001 - 单张失败不影响浏览
             logger.info("云端大图读取失败 %s：%s", asset_id, exc)
             return None
-        resources = dict(getattr(photo, "resources", {}) or {})
-        filename = str(getattr(photo, "filename", "") or "")
-        errors: list[str] = []
-        # 原图优先（用户点开就是要看清楚）；原图缺失再退中图/封面。
-        for key in ("original", "medium", "original_video", "medium_video", "thumb_image"):
-            resource = resources.get(key)
-            size = getattr(resource, "size", None)
-            if isinstance(size, int) and size > _MAX_PREVIEW_BYTES:
-                continue
-            try:
-                with tempfile.TemporaryDirectory(prefix="igsync-preview-") as tmpdir:
-                    target = Path(tmpdir) / "preview.bin"
-                    backend.download(asset_id, key, target)
-                    if not target.is_file():
-                        continue
-                    data = target.read_bytes()
-                ctype = _media_content_type(data, filename)
-                if ctype:
-                    ext = Path(filename).suffix.lower().lstrip(".") or (
-                        "mp4" if str(ctype).startswith("video/") else "jpg"
-                    )
-                    return data, ctype, ext
-            except Exception as exc:  # noqa: BLE001 - 单张失败不影响浏览
-                errors.append(f"{key}:{exc}")
-        if errors:
-            logger.info("云端大图下载失败 %s：%s", asset_id, "; ".join(errors[:3]))
+        if fetched is not None:
+            data, ctype, filename = fetched
+            ext = Path(filename).suffix.lower().lstrip(".") or (
+                "mp4" if str(ctype).startswith("video/") else "jpg"
+            )
+            return data, ctype, ext
     return None

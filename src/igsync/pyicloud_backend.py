@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
+import time
 from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -25,6 +27,21 @@ _ROLE_KEYS = {
 }
 
 _PHOTO_CACHE_SIZE = 256
+
+# 缩略图/大图预览用的全库资源索引：一次遍历「所有照片」把每张的下载 URL
+# 缓存在内存，避免每张缩略图都发一次 CloudKit /records/query 按 ID 查询
+# （40 张一屏 = 40+ 次往返，极易触发 iCloud 限流与本地服务 20 秒超时）。
+# 只保留轻量 dict（url/size），不持有整棵 PhotoAsset 对象树，控制内存。
+_PHOTO_INDEX_TTL = 10 * 60
+_PHOTO_INDEX_BUILD_COOLDOWN = 30.0
+_PHOTO_INDEX_KEYS = frozenset(
+    {
+        "thumb_image", "thumb", "medium_image", "medium", "original",
+        "original_video", "medium_video", "thumb_video",
+    }
+)
+_DOWNLOAD_CONNECT_TIMEOUT = 8
+_DOWNLOAD_READ_TIMEOUT = 45
 
 #: 资源扩展名 / UTI 分类：覆盖 pyicloud 白名单外的 GIF 动图、DNG(ProRAW)、
 #: AVIF、WebP、TIFF 等，避免它们被 pyicloud 的 item_type 回落判成视频。
@@ -981,6 +998,11 @@ class PyiCloudBackend:
         self._photos = None
         self._album = None
         self._photo_cache: OrderedDict[str, Any] = OrderedDict()
+        # asset_id -> {"filename": str, "resources": {key: {"url": str, "size": int|None}}}
+        self._photo_index: dict[str, dict[str, Any]] = {}
+        self._photo_index_built_at: float = 0.0
+        self._photo_index_failed_at: float = 0.0
+        self._photo_index_lock = threading.Lock()
 
     def _alternate_setup_endpoint(self, api: Any) -> None:
         """421 时在 .com / .cn 两个 setup 主机之间切换一次。
@@ -1146,6 +1168,131 @@ class PyiCloudBackend:
         if photo is not None:
             self._remember_photo(asset_id, photo)
         return photo
+
+    def _build_photo_index(self) -> dict[str, dict[str, Any]]:
+        """一次遍历「所有照片」，缓存每张的可下载资源 URL。
+
+        只保留 url/size 这类轻量信息，不持有整棵 PhotoAsset 对象树；
+        同步引擎本来就要遍历全库，这里把结果复用给缩略图/大图浏览。
+        """
+
+        index: dict[str, dict[str, Any]] = {}
+        with _api_errors():
+            for photo in self._album_obj():
+                aid = str(getattr(photo, "id", "") or "")
+                if not aid:
+                    continue
+                resources = getattr(photo, "resources", {}) or {}
+                entries: dict[str, dict[str, Any]] = {}
+                for key in _PHOTO_INDEX_KEYS:
+                    res = resources.get(key)
+                    url = getattr(res, "url", None) if res is not None else None
+                    if not url:
+                        continue
+                    size = getattr(res, "size", None)
+                    entries[key] = {
+                        "url": str(url),
+                        "size": size if isinstance(size, int) else None,
+                    }
+                if entries:
+                    index[aid] = {
+                        "filename": str(getattr(photo, "filename", "") or aid),
+                        "resources": entries,
+                    }
+        return index
+
+    def _ensure_photo_index(self, *, force: bool = False) -> dict[str, dict[str, Any]]:
+        # 持锁构建：全库遍历只发生一次（首次或 10 分钟 TTL 到期），
+        # 并发缩略图请求等待同一份索引，而不是各自打一次全库 /records/query。
+        # 状态接口不拿这把锁，不受影响。
+        with self._photo_index_lock:
+            now = time.monotonic()
+            if (
+                not force
+                and self._photo_index
+                and now - self._photo_index_built_at < _PHOTO_INDEX_TTL
+            ):
+                return self._photo_index
+            if (
+                not force
+                and self._photo_index_failed_at
+                and now - self._photo_index_failed_at < _PHOTO_INDEX_BUILD_COOLDOWN
+            ):
+                return {}
+            try:
+                index = self._build_photo_index()
+            except Exception as error:  # noqa: BLE001 - 索引失败回退单条查询
+                logger.info("全库缩略图索引构建失败：%s", error)
+                self._photo_index_failed_at = time.monotonic()
+                return {}
+            if index:
+                self._photo_index = index
+                self._photo_index_built_at = time.monotonic()
+                self._photo_index_failed_at = 0.0
+            else:
+                self._photo_index_failed_at = time.monotonic()
+            return index
+
+    def photo_resources(
+        self, asset_id: str
+    ) -> tuple[str, dict[str, dict[str, Any]]] | None:
+        """返回 ``(文件名, {资源键: url/size})``；命中全库索引时零按 ID query。"""
+
+        index = self._ensure_photo_index()
+        if index:
+            entry = index.get(asset_id)
+            return (entry["filename"], entry["resources"]) if entry else None
+        photo = self._get_photo(asset_id)
+        if photo is None:
+            return None
+        resources: dict[str, dict[str, Any]] = {}
+        raw = getattr(photo, "resources", {}) or {}
+        for key in _PHOTO_INDEX_KEYS:
+            res = raw.get(key)
+            url = getattr(res, "url", None) if res is not None else None
+            if not url:
+                continue
+            size = getattr(res, "size", None)
+            resources[key] = {
+                "url": str(url),
+                "size": size if isinstance(size, int) else None,
+            }
+        return str(getattr(photo, "filename", "") or asset_id), resources
+
+    def download_url(
+        self, url: str, destination: Path, max_bytes: int | None = None
+    ) -> int:
+        """按资源 URL 流式下载（带超时，不走 CloudKit 查询）。"""
+
+        api = self.api
+        session = getattr(api, "session", None)
+        if session is None:
+            raise BackendError("iCloud 会话不可用")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        written = 0
+        with _api_errors():
+            response = session.get(
+                url,
+                stream=True,
+                timeout=(_DOWNLOAD_CONNECT_TIMEOUT, _DOWNLOAD_READ_TIMEOUT),
+            )
+            try:
+                response.raise_for_status()
+                with open(destination, "wb") as handle:
+                    for chunk in response.iter_content(chunk_size=64 * 1024):
+                        if not chunk:
+                            continue
+                        written += len(chunk)
+                        if max_bytes is not None and written > max_bytes:
+                            raise BackendError("资源超过允许大小")
+                        handle.write(chunk)
+            finally:
+                close = getattr(response, "close", None)
+                if callable(close):
+                    close()
+        if written <= 0:
+            raise BackendError("iCloud 返回空文件")
+        return written
 
     @staticmethod
     def _pick(resources: dict[str, Any], keys: tuple[str, ...]):

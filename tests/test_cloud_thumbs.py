@@ -5,6 +5,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
+import igsync.cloud_thumbs as thumbs
 from igsync.appui import AppWebApp, AppWebServer
 from igsync.cloud_thumbs import _cache_path, get_cloud_thumb
 from igsync.config import Config, load_config, save_config
@@ -13,6 +16,17 @@ from igsync.state import State
 
 _JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00" + b"\x00" * 32
 _VIDEO = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 32
+
+
+@pytest.fixture(autouse=True)
+def _reset_thumb_backoff():
+    """每个测试独立重置失败退避与全局熔断，避免测试间相互影响。"""
+
+    with thumbs._failed_guard:
+        thumbs._failed_at.clear()
+        thumbs._consecutive_failures = 0
+        thumbs._circuit_open_until = 0.0
+    yield
 
 
 def _setup(tmp_path: Path) -> tuple[Config, str, AppWebApp]:
@@ -311,3 +325,150 @@ def test_preview_video_range_request(tmp_path):
             assert resp.status == 204
     finally:
         server.close()
+
+
+def test_thumbnails_use_single_library_index_without_per_asset_query(tmp_path, monkeypatch):
+    """一屏 40 张缩略图只做一次全库索引遍历，不再逐张发 CloudKit 按 ID 查询。"""
+
+    import igsync.cloud_thumbs as thumbs
+    from igsync.pyicloud_backend import PyiCloudBackend
+
+    config, _, app = _setup(tmp_path)
+    app.authenticated_api = object()
+
+    class _Resource:
+        def __init__(self, url: str, size: int = 100):
+            self.url = url
+            self.size = size
+
+    class _Photo:
+        def __init__(self, aid: str):
+            self.id = aid
+            self.filename = f"{aid}.jpg"
+            self.resources = {"thumb": _Resource(f"https://cdn.example/{aid}")}
+
+    class _Album:
+        def __iter__(self):
+            for idx in range(40):
+                yield _Photo(f"a{idx}")
+
+    class _Backend(PyiCloudBackend):
+        """继承真后端索引逻辑，只替换全库迭代与下载，禁止按 ID 查询。"""
+
+        def __init__(self, cfg, api=None):
+            super().__init__(cfg, api=api)
+            self.index_builds = 0
+
+        def _album_obj(self):
+            self.index_builds += 1
+            return _Album()
+
+        def _get_photo(self, asset_id):
+            raise AssertionError("缩略图不应逐张调用 _get_photo（会发 CloudKit 按 ID 查询）")
+
+        @property
+        def api(self):
+            return object()
+
+        def download_url(self, url, destination, max_bytes=None):
+            destination.write_bytes(_JPEG)
+
+    backend = _Backend(config)
+    monkeypatch.setattr(thumbs, "_backend_for", lambda cfg, api: backend)
+    # 让状态库里登记 a0..a39
+    from igsync.models import RemoteAsset
+    state = State(config.state_db_path)
+    try:
+        for idx in range(40):
+            state.upsert_remote(
+                RemoteAsset(asset_id=f"a{idx}", filename=f"a{idx}.jpg", media_type="image"),
+                "2026-01-01T00:00:00+00:00",
+            )
+    finally:
+        state.close()
+    for idx in range(40):
+        assert app.cloud_thumb(f"a{idx}") == (_JPEG, "image/jpeg")
+    assert backend.index_builds == 1
+    # 第二次请求仍命中 10 分钟 TTL，不再遍历
+    assert app.cloud_thumb("a0") == (_JPEG, "image/jpeg")
+    assert backend.index_builds == 1
+
+
+def test_download_url_passes_timeout_and_enforces_max_bytes(tmp_path):
+    """按 URL 下载必须带连接/读取超时，且超过上限报错。"""
+
+    from igsync.pyicloud_backend import PyiCloudBackend
+
+    config, _, _ = _setup(tmp_path)
+    backend = PyiCloudBackend(config, api=object())
+    seen = {}
+
+    class _Response:
+        def raise_for_status(self):
+            return None
+
+        def iter_content(self, chunk_size):
+            yield b"A" * 20
+            yield b"B" * 20
+
+        def close(self):
+            seen["closed"] = True
+
+    class _Session:
+        def get(self, url, **kwargs):
+            seen["timeout"] = kwargs.get("timeout")
+            seen["stream"] = kwargs.get("stream")
+            return _Response()
+
+    backend._api = type("_Api", (), {"session": _Session()})()
+    backend._photos = object()  # 让 connect() 早退，不触发真实网络握手
+    dest = tmp_path / "out.bin"
+    assert backend.download_url("https://cdn.example/x", dest, max_bytes=50) == 40
+    assert dest.read_bytes() == b"A" * 20 + b"B" * 20
+    assert seen["stream"] is True
+    assert seen["timeout"] and seen["timeout"][0] > 0 and seen["timeout"][1] > 0
+    assert seen["closed"] is True
+    try:
+        backend.download_url("https://cdn.example/x", dest, max_bytes=10)
+    except Exception as exc:  # noqa: BLE001
+        assert "超过允许大小" in str(exc)
+    else:
+        raise AssertionError("超过上限应报错")
+
+
+def test_thumb_failure_backoff_prevents_retry_storm(tmp_path, monkeypatch):
+    """单张失败后短时间内不再打 iCloud，避免限流时反复重试拖垮本地服务。"""
+
+    import igsync.cloud_thumbs as thumbs
+
+    config, _, app = _setup(tmp_path)
+    app.authenticated_api = object()
+    calls = []
+
+    class _Backend:
+        def __init__(self, cfg, api=None):
+            pass
+
+        def photo_resources(self, asset_id):
+            return "a1.jpg", {"thumb": {"url": "https://cdn.example/a1", "size": 100}}
+
+        @property
+        def api(self):
+            return object()
+
+        def download_url(self, url, destination, max_bytes=None):
+            calls.append(url)
+            raise RuntimeError("iCloud 限流")
+
+    monkeypatch.setattr(thumbs, "_backend_for", lambda cfg, api: _Backend(cfg, api))
+    assert app.cloud_thumb("a1") is None
+    assert app.cloud_thumb("a1") is None
+    assert len(calls) == 1
+
+
+def test_console_viewer_shows_loading_and_timeout_hints():
+    from igsync.appui import APP_PAGE
+
+    assert "正在加载云端内容…" in APP_PAGE
+    assert "云端读取超时" in APP_PAGE
+    assert "viewerTimer" in APP_PAGE
