@@ -909,6 +909,7 @@ class _Handler(BaseHTTPRequestHandler):
                 f"style-src 'nonce-{nonce}'; "
                 "style-src-attr 'unsafe-inline'; "
                 "img-src 'self' data: blob:; "
+                "media-src 'self' blob:; "
                 "connect-src 'self'; "
                 "frame-ancestors 'none'; "
                 "base-uri 'none'; "

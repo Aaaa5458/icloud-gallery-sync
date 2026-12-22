@@ -18,8 +18,11 @@
 
 ## 当前状态
 
-0.3.28：
+0.3.29：
 
+- **云端条目可点开查看（0.3.29）**：点任意云端条目全屏查看大图 / 视频，支持左右
+  切换；缩略图优先复用本地已有文件，「已上传」但云端尚未生成缩略图的照片也能显示；
+  大图按需加载、不改动原文件；
 - **去重语义透明可配（0.3.28）**：新增 `dedupe_mode`（`balanced` 默认按「同名+
   同大小」兜底不透明指纹；`strict` 只在指纹/哈希一致时判重，疑似重复继续上传
   并在预览/结果/CLI 计数），`matched_by_name_size` 进入预览、同步结果与日志；
@@ -273,7 +276,7 @@ igsync init --min-free-mb 1024          # 下载时至少给磁盘留出 1 GiB
 ### 方式一：直接安装 App（推荐）
 
 从 [Releases](https://github.com/Aaaa5458/icloud-gallery-sync/releases) 下载
-`icloud-gallery-sync-v0.3.28-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
+`icloud-gallery-sync-v0.3.29-arm64.apk` 并安装（需要允许「安装未知来源应用」）。
 首次启动会引导你授权：
 
 - **所有文件访问**：读写手机相册目录（`/sdcard/DCIM`、`/sdcard/Pictures`）；

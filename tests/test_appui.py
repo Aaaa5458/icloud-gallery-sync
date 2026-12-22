@@ -905,6 +905,7 @@ def test_console_csp_host_origin_and_fragment_token_exchange(tmp_path):
         assert "bootstrapAccessToken" in html
         assert "default-src 'none'" in csp
         assert "script-src 'nonce-" in csp and "style-src 'nonce-" in csp
+        assert "img-src 'self'" in csp and "media-src 'self'" in csp
         assert "frame-ancestors 'none'" in csp
         nonce = re.search(r'<script nonce="([^"]+)">', html)
         assert nonce is not None and f"'nonce-{nonce.group(1)}'" in csp

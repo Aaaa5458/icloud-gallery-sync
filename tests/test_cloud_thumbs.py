@@ -191,4 +191,123 @@ def test_cloud_page_renders_thumbnails():
     assert "setTimeout(() => finish(true), 15000)" in APP_PAGE
     assert 'call("/api/cloud?" + params, undefined, "GET", 20000)' in APP_PAGE
     assert 'id="cloud-error"' in APP_PAGE
-    assert "不下载原图" in APP_PAGE
+    # 点击条目可全屏查看大图/视频
+    assert "id=\"cloud-viewer\"" in APP_PAGE
+    assert "/api/cloud/preview?asset_id=" in APP_PAGE
+    assert "function openViewer(index)" in APP_PAGE
+    assert "row.addEventListener(\"click\", () => openViewer(index))" in APP_PAGE
+
+
+def _link_local_file(config, asset_id, source: Path, relation="uploaded"):
+    """在状态库里把 asset 关联到 mirror_dir 下的本地文件。"""
+    mirror = Path(config.mirror_dir)
+    mirror.mkdir(parents=True, exist_ok=True)
+    dest = mirror / source.name
+    dest.write_bytes(source.read_bytes())
+    from igsync.hashing import hash_file
+
+    state = State(config.state_db_path)
+    try:
+        local_id = state.insert_local(
+            path=str(dest),
+            size=dest.stat().st_size,
+            mtime_ns=dest.stat().st_mtime_ns,
+            hashes=hash_file(dest),
+            media_type="image",
+            origin="upload",
+            now="2026-01-01T00:00:00+00:00",
+        )
+        state.add_link(
+            local_id, asset_id, "primary", relation, None, "2026-01-01T00:00:00+00:00"
+        )
+    finally:
+        state.close()
+    return dest
+
+
+def test_thumb_prefers_linked_local_file(tmp_path, monkeypatch):
+    """已上传条目：本地有原图时应直接用本地文件，不发起 iCloud 拉取。"""
+    import igsync.cloud_thumbs as thumbs
+
+    config, _, app = _setup(tmp_path)
+    app.authenticated_api = object()
+    src = tmp_path / "local.jpg"
+    src.write_bytes(_JPEG)
+    _link_local_file(config, "a1", src)
+
+    class _Backend:
+        def __init__(self, cfg, api=None):
+            raise AssertionError("本地已有文件，不应初始化 iCloud backend")
+
+    monkeypatch.setattr(thumbs, "_backend_for", lambda cfg, api: _Backend(cfg, api))
+    assert app.cloud_thumb("a1") == (_JPEG, "image/jpeg")
+
+
+def test_local_path_outside_config_is_rejected(tmp_path):
+    """状态库里的路径若指向配置目录之外，必须拒绝（防越权读文件）。"""
+    from igsync.cloud_thumbs import _safe_local_path
+
+    config, _, _ = _setup(tmp_path)
+    outsider = tmp_path / "secret.txt"
+    outsider.write_text("secret")
+    assert _safe_local_path(config, str(outsider)) is None
+    inside = Path(config.mirror_dir) / "ok.jpg"
+    inside.parent.mkdir(parents=True, exist_ok=True)
+    inside.write_bytes(_JPEG)
+    assert _safe_local_path(config, str(inside)) == inside.resolve()
+
+
+def test_preview_prefers_linked_local_file(tmp_path, monkeypatch):
+    """点击查看大图：本地原图直接返回，扩展名与类型正确。"""
+    import igsync.cloud_thumbs as thumbs
+
+    config, _, app = _setup(tmp_path)
+    app.authenticated_api = object()
+    src = tmp_path / "photo.jpg"
+    src.write_bytes(_JPEG)
+    _link_local_file(config, "a1", src)
+
+    class _Backend:
+        def __init__(self, cfg, api=None):
+            raise AssertionError("本地已有文件，不应初始化 iCloud backend")
+
+    monkeypatch.setattr(thumbs, "_backend_for", lambda cfg, api: _Backend(cfg, api))
+    assert app.cloud_preview("a1") == (_JPEG, "image/jpeg", "jpg")
+
+
+def test_preview_video_range_request(tmp_path):
+    """视频预览支持 HTTP Range，<video> 才能拖动进度。"""
+    import urllib.request
+
+    config, path, app = _setup(tmp_path)
+    src = tmp_path / "clip.mp4"
+    video_bytes = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 200
+    src.write_bytes(video_bytes)
+    _link_local_file(config, "a2", src, relation="downloaded")
+
+    server = AppWebServer(load_config(path), path, port=0)
+    server.app = app
+    server.start_background()
+    try:
+        port = server.httpd.server_address[1]
+        cookie = f"igsync_access={app.token}"
+        with urllib.request.urlopen(
+            urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/cloud/preview?asset_id=a2",
+                headers={"Cookie": cookie, "Range": "bytes=0-9"},
+            )
+        ) as resp:
+            assert resp.status == 206
+            assert resp.headers["Content-Range"] == f"bytes 0-9/{len(video_bytes)}"
+            assert resp.headers["Accept-Ranges"] == "bytes"
+            assert str(resp.headers["Content-Type"]).startswith("video/")
+            assert resp.read() == video_bytes[:10]
+        with urllib.request.urlopen(
+            urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/cloud/preview?asset_id=nope",
+                headers={"Cookie": cookie},
+            )
+        ) as resp:
+            assert resp.status == 204
+    finally:
+        server.close()
