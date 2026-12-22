@@ -461,54 +461,6 @@ def test_controller_stop_interrupts_running_sync(tmp_path):
     assert len(backend.upload_calls) == 1
 
 
-def test_cloud_list_filters_paginates_and_marks_status(tmp_path):
-    from datetime import datetime, timezone
-
-    from igsync.models import RemoteAsset, RemoteResource
-    from igsync.state import State
-
-    config, path = _make_config(tmp_path)
-    state = State(config.state_db_path)
-    now = datetime.now(timezone.utc).isoformat()
-    try:
-        for asset_id, filename, media_type in (
-            ("a1", "cat_001.JPG", "image"),
-            ("a2", "dog.mp4", "video"),
-            ("a3", "cat_002.JPG", "image"),
-        ):
-            state.upsert_remote(
-                RemoteAsset(
-                    asset_id=asset_id,
-                    filename=filename,
-                    media_type=media_type,
-                    size=100,
-                    asset_date=now,
-                    added_date=now,
-                    resources={
-                        "primary": RemoteResource(
-                            role="primary",
-                            key="original",
-                            filename=filename,
-                            size=100,
-                            media_type=media_type,
-                        )
-                    },
-                ),
-                now,
-            )
-    finally:
-        state.close()
-    app = AppWebApp(load_config(path), path)
-    page = app.cloud_list(offset=0, limit=1, media_type="image", query="cat")
-    assert page["total"] == 2
-    assert len(page["items"]) == 1
-    assert page["items"][0]["filename"].startswith("cat_")
-    assert page["items"][0]["status"] == "仅云端"
-    videos = app.cloud_list(media_type="video")
-    assert videos["total"] == 1
-    assert videos["items"][0]["filename"] == "dog.mp4"
-
-
 def test_dashboard_has_stop_gallery_and_cloud_entry():
     from igsync.appui import APP_PAGE
 
@@ -517,8 +469,8 @@ def test_dashboard_has_stop_gallery_and_cloud_entry():
     assert '/api/stop' in page
     assert "仅上传系统相册内容" in page
     assert "cfg-gallery" in page and "gallery_only" in page
-    assert 'id="view-cloud"' in page and 'id="open-cloud"' in page
-    assert "/api/cloud?" in page
+    assert 'id="view-cloud"' not in page and 'id="open-cloud"' not in page
+    assert "/api/cloud" not in page
     assert "showView" in page
 
 
@@ -549,32 +501,12 @@ def test_readonly_state_reads_during_write_transaction(tmp_path):
         reader = State(config.state_db_path, readonly=True)
         try:
             assert reader.meta_get("last_sync_at") == "2026-12-21T10:00:00+00:00"
-            total, _ = reader.list_remote_assets_page()
-            assert total == 0
+            assert reader.meta_get("k") is None
         finally:
             reader.close()
     finally:
         writer.conn.rollback()
         writer.close()
-
-
-def test_cloud_list_uses_readonly_state(tmp_path, monkeypatch):
-    from igsync import appui
-    from igsync.state import State
-
-    config, path = _make_config(tmp_path)
-    State(config.state_db_path).close()  # 确保状态库存在
-    app = AppWebApp(load_config(path), path)
-    seen = []
-    original = appui.State
-
-    def spy(*args, **kwargs):
-        seen.append(kwargs.get("readonly", False))
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(appui, "State", spy)
-    assert app.cloud_list()["total"] == 0
-    assert seen == [True]
 
 
 def test_rotation_keeps_webview_and_preview_label():
@@ -610,34 +542,6 @@ def test_status_reports_upload_source(tmp_path):
     updated = app.update_config({"gallery_only": True})
     assert updated["upload_source"]["gallery_only"] is True
     assert "上传来源" in APP_PAGE and "s-upload-source" in APP_PAGE
-
-
-def test_cloud_route_returns_json_error_instead_of_hanging(tmp_path, monkeypatch):
-    """/api/cloud 异常必须回传 JSON，否则前端 fetch 会一直停在加载中。"""
-
-    config, path = _make_config(tmp_path)
-    app = AppWebApp(load_config(path), path)
-
-    def boom(**kwargs):
-        raise RuntimeError("索引文件损坏")
-
-    monkeypatch.setattr(app, "cloud_list", boom)
-    server = AppWebServer(load_config(path), path, port=0)
-    server.app = app
-    server.start_background()
-    try:
-        port = server.httpd.server_address[1]
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/cloud?offset=0&limit=40",
-            headers={"Cookie": f"igsync_access={app.token}"},
-        )
-        with pytest.raises(urllib.error.HTTPError) as exc:
-            urllib.request.urlopen(req, timeout=5)
-        assert exc.value.code == 500
-        body = json.loads(exc.value.read().decode("utf-8"))
-        assert "读取云端清单失败" in body["error"]
-    finally:
-        server.close()
 
 
 def test_webui_status_uses_readonly_state(tmp_path, monkeypatch):
@@ -827,8 +731,7 @@ def test_dashboard_motion_and_reduced_motion():
     assert "@media (prefers-reduced-motion: reduce)" in APP_PAGE
     assert ".view-enter" in APP_PAGE and "@keyframes viewIn" in APP_PAGE
     assert "function reduceMotion()" in APP_PAGE and "view.offsetWidth" in APP_PAGE
-    assert ".cloud-thumb.ready" in APP_PAGE and "ico.classList.add(\"loading\")" in APP_PAGE
-    assert "img.classList.add(\"ready\")" in APP_PAGE and "@keyframes shimmer" in APP_PAGE
+    assert "@keyframes viewIn" in APP_PAGE
     assert "#progress.busy .bar { animation:none !important" in APP_PAGE
 
 
@@ -905,7 +808,7 @@ def test_console_csp_host_origin_and_fragment_token_exchange(tmp_path):
         assert "bootstrapAccessToken" in html
         assert "default-src 'none'" in csp
         assert "script-src 'nonce-" in csp and "style-src 'nonce-" in csp
-        assert "img-src 'self'" in csp and "media-src 'self'" in csp
+        assert "img-src 'self'" in csp and "media-src" not in csp
         assert "frame-ancestors 'none'" in csp
         nonce = re.search(r'<script nonce="([^"]+)">', html)
         assert nonce is not None and f"'nonce-{nonce.group(1)}'" in csp
@@ -966,3 +869,39 @@ def test_console_csp_host_origin_and_fragment_token_exchange(tmp_path):
     assert "bootstrapAccessToken" in APP_PAGE
     assert "cfg-dedupe" in APP_PAGE and "dedupe_mode" in APP_PAGE
     assert "matched_by_name_size" in APP_PAGE and "suspected_duplicates" in APP_PAGE
+
+
+def test_cloud_browsing_feature_is_removed(tmp_path):
+    """「云端」浏览页及其后端接口已整体移除，同步功能不受影响。"""
+
+    import urllib.error
+    import urllib.request
+
+    from igsync.appui import APP_PAGE, AppWebServer
+
+    assert 'id="view-cloud"' not in APP_PAGE
+    assert 'data-view="view-cloud"' not in APP_PAGE
+    assert 'id="open-cloud"' not in APP_PAGE
+    assert 'id="cloud-viewer"' not in APP_PAGE
+    assert "/api/cloud" not in APP_PAGE
+    assert "pumpThumbs" not in APP_PAGE
+    assert not hasattr(AppWebApp, "cloud_list")
+    assert not hasattr(AppWebApp, "cloud_thumb")
+    assert not hasattr(AppWebApp, "cloud_preview")
+
+    _, path = _make_config(tmp_path)
+    app = AppWebApp(load_config(path), path)
+    server = AppWebServer(load_config(path), path, port=0)
+    server.app = app
+    server.start_background()
+    try:
+        port = server.httpd.server_address[1]
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/cloud",
+            headers={"Cookie": f"igsync_access={app.token}"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req, timeout=5)
+        assert exc.value.code == 404
+    finally:
+        server.close()

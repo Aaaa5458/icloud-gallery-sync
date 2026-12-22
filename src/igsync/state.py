@@ -904,67 +904,6 @@ class State:
             (row["asset_id"], row["role"], row["linked_sha256"]) for row in rows
         ]
 
-    def list_remote_assets_page(
-        self,
-        *,
-        offset: int = 0,
-        limit: int = 40,
-        media_type: str | None = None,
-        query: str = "",
-    ) -> tuple[int, list[dict[str, Any]]]:
-        """iCloud 内容清单分页（供应用内「云端」页浏览）。
-
-        直接读本地索引库，不发起网络请求；每条带 primary 资源的链接状态，
-        供界面显示已下载 / 已上传 / 仅云端。
-        """
-
-        offset = max(0, int(offset))
-        limit = max(1, min(100, int(limit)))
-        where = ["ra.present = 1"]
-        params: list[Any] = []
-        if media_type in {"image", "video"}:
-            where.append("ra.media_type = ?")
-            params.append(media_type)
-        q = (query or "").strip()
-        if q:
-            escaped = (
-                q.replace("\\", "\\\\")
-                .replace("%", "\\%")
-                .replace("_", "\\_")
-            )
-            where.append("ra.filename LIKE ? ESCAPE '\\'")
-            params.append(f"%{escaped}%")
-        clause = " AND ".join(where)
-        total_row = self.conn.execute(
-            f"SELECT COUNT(*) AS n FROM remote_assets ra WHERE {clause}",
-            params,
-        ).fetchone()
-        total = int(total_row["n"]) if total_row is not None else 0
-        rows = self.conn.execute(
-            f"""
-            SELECT ra.asset_id, ra.filename, ra.media_type, ra.size, ra.is_live,
-                   ra.asset_date, ra.added_date,
-                   (SELECT l.relation FROM links l
-                    WHERE l.asset_id = ra.asset_id AND l.role = 'primary'
-                    ORDER BY CASE l.relation
-                        WHEN 'downloaded' THEN 0 WHEN 'matched' THEN 1 ELSE 2 END
-                    LIMIT 1) AS relation,
-                   (SELECT lf.path FROM links l
-                    JOIN local_files lf ON lf.id = l.local_file_id
-                    WHERE l.asset_id = ra.asset_id AND l.role = 'primary'
-                    ORDER BY CASE l.relation WHEN 'downloaded' THEN 0 ELSE 1 END
-                    LIMIT 1) AS local_path
-            FROM remote_assets ra
-            WHERE {clause}
-            ORDER BY COALESCE(ra.added_date, ra.asset_date, '') DESC,
-                     ra.asset_id DESC
-            LIMIT ? OFFSET ?
-            """,
-            [*params, limit, offset],
-        ).fetchall()
-        items = [{key: row[key] for key in row.keys()} for row in rows]
-        return total, items
-
     def mark_remote_missing(self, asset_id: str, now: str) -> None:
         with self.conn:
             self.conn.execute(

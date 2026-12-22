@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from .cloud_thumbs import get_cloud_preview, get_cloud_thumb
 from .config import Config, load_config, save_config
 from .engine import Engine
 from .errors import AuthRequiredError, SyncError
@@ -733,91 +732,6 @@ class AppWebApp(LoginWebApp):
     def stop_job(self) -> dict[str, Any]:
         return self.controller.stop()
 
-    def cloud_list(
-        self,
-        *,
-        offset: int = 0,
-        limit: int = 40,
-        media_type: str = "all",
-        query: str = "",
-    ) -> dict[str, Any]:
-        """应用内「云端」页：分页浏览 iCloud 照片图库索引（只读本地状态库）。"""
-
-        config = load_config(self.config_path)
-        kind = (media_type or "all").strip().lower()
-        if kind not in {"all", "image", "video"}:
-            kind = "all"
-        try:
-            offset = max(0, int(offset))
-        except (TypeError, ValueError):
-            offset = 0
-        try:
-            limit = max(1, min(100, int(limit)))
-        except (TypeError, ValueError):
-            limit = 40
-        if not Path(config.state_db_path).is_file():
-            return {
-                "items": [], "total": 0, "offset": offset, "limit": limit,
-                "media_type": kind, "query": query,
-            }
-        try:
-            state = State(config.state_db_path, readonly=True)
-        except Exception as exc:  # noqa: BLE001
-            raise WebError(f"无法读取云端索引：{exc}") from exc
-        try:
-            total, items = state.list_remote_assets_page(
-                offset=offset,
-                limit=limit,
-                media_type=None if kind == "all" else kind,
-                query=query,
-            )
-        except Exception as exc:  # noqa: BLE001
-            raise WebError(f"无法读取云端索引：{exc}") from exc
-        finally:
-            state.close()
-        for item in items:
-            relation = item.pop("relation", None)
-            local_path = item.pop("local_path", None)
-            if relation == "downloaded":
-                status_text = "已下载"
-            elif relation in {"matched", "uploaded", "recovered"}:
-                status_text = "已上传" if relation == "uploaded" else "本地已有"
-            else:
-                status_text = "仅云端"
-            item["status"] = status_text
-            item["relation"] = relation
-            item["local_path"] = local_path
-        return {
-            "items": items,
-            "total": total,
-            "offset": offset,
-            "limit": limit,
-            "media_type": kind,
-            "query": query,
-        }
-
-    def cloud_thumb(self, asset_id: str) -> tuple[bytes, str] | None:
-        """云端条目的缩略图：本地文件 / 缓存优先，否则按需拉取 iCloud 小图。"""
-
-        if not asset_id or len(asset_id) > 128:
-            return None
-        try:
-            return get_cloud_thumb(self.config, self.authenticated_api, asset_id)
-        except Exception as exc:  # noqa: BLE001 - 单张失败不影响清单浏览
-            logger.info("cloud thumb failed for %s: %s", asset_id, exc)
-            return None
-
-    def cloud_preview(self, asset_id: str) -> tuple[bytes, str, str] | None:
-        """点击条目后的大图/原视频：本地文件优先，否则按需拉取 iCloud 原图。"""
-
-        if not asset_id or len(asset_id) > 128:
-            return None
-        try:
-            return get_cloud_preview(self.config, self.authenticated_api, asset_id)
-        except Exception as exc:  # noqa: BLE001 - 单张失败不影响浏览
-            logger.info("cloud preview failed for %s: %s", asset_id, exc)
-            return None
-
     def _clear_last_error(self) -> None:
         """登录/验证码成功后清掉旧的缺票错误，避免状态页继续弹重新登录。"""
 
@@ -911,82 +825,6 @@ class _AppHandler(_Handler):
                 return
             raw_path = parse_qs(parsed.query).get("path", [""])[0]
             self._json(200, self.app.dir_check(raw_path))
-            return
-        if parsed.path == "/api/cloud":
-            if not self._authorized():
-                self._forbidden()
-                return
-            qs = parse_qs(parsed.query)
-            raw_offset = qs.get("offset", ["0"])[0]
-            raw_limit = qs.get("limit", ["40"])[0]
-            try:
-                offset = int(raw_offset)
-                limit = int(raw_limit)
-            except ValueError:
-                self._json(400, {"error": "分页参数无效"})
-                return
-            try:
-                self._json(
-                    200,
-                    self.app.cloud_list(
-                        offset=offset,
-                        limit=limit,
-                        media_type=qs.get("type", ["all"])[0],
-                        query=qs.get("q", [""])[0],
-                    ),
-                )
-            except WebError as error:
-                self._json(400, {"error": str(error)})
-            except Exception as error:  # noqa: BLE001 - 必须回 JSON，否则页面会一直「加载中」
-                logger.exception("cloud list failed")
-                self._json(500, {"error": "读取云端清单失败：" + str(error)})
-            return
-        if parsed.path == "/api/cloud/thumb":
-            if not self._authorized():
-                self._forbidden()
-                return
-            asset_id = parse_qs(parsed.query).get("asset_id", [""])[0].strip()
-            result = self.app.cloud_thumb(asset_id)
-            if result is None:
-                self._send(204, b"", "image/jpeg")
-                return
-            data, ctype = result
-            self._send(
-                200, data, ctype, extra={"Cache-Control": "private, max-age=604800"}
-            )
-            return
-        if parsed.path == "/api/cloud/preview":
-            if not self._authorized():
-                self._forbidden()
-                return
-            asset_id = parse_qs(parsed.query).get("asset_id", [""])[0].strip()
-            result = self.app.cloud_preview(asset_id)
-            if result is None:
-                self._send(204, b"", "application/octet-stream")
-                return
-            data, ctype, ext = result
-            headers = {
-                "Cache-Control": "private, max-age=604800",
-                "X-Content-Type-Options": "nosniff",
-            }
-            # 视频支持 Range，Webview/浏览器 <video> 才能拖动进度。
-            range_header = self.headers.get("Range", "")
-            if str(ctype).startswith("video/") and range_header.startswith("bytes="):
-                try:
-                    spec = range_header.split("=", 1)[1].split("-", 1)
-                    start = int(spec[0]) if spec[0] else 0
-                    end = int(spec[1]) if spec[1] else len(data) - 1
-                    start = max(0, min(start, len(data) - 1))
-                    end = max(start, min(end, len(data) - 1))
-                    chunk = data[start : end + 1]
-                    headers["Content-Range"] = f"bytes {start}-{end}/{len(data)}"
-                    headers["Accept-Ranges"] = "bytes"
-                    self._send(206, chunk, ctype, extra=headers)
-                    return
-                except (ValueError, IndexError):
-                    pass
-            headers["Accept-Ranges"] = "bytes"
-            self._send(200, data, ctype, extra=headers)
             return
         super().do_GET()
 
@@ -1299,49 +1137,6 @@ input[type=number] { font-variant-numeric:tabular-nums; }
 .actions { display:flex; flex-wrap:wrap; gap:var(--s1); margin-top:var(--s3); }
 .linkbtn { display:inline-block; margin-top:8px; padding:4px 0; background:none;
            border:0; color:var(--primary); font-weight:600; min-height:32px; }
-.cloud-list { margin-top:8px; }
-.cloud-item { display:flex; gap:10px; align-items:flex-start; padding:9px 0;
-              border-bottom:1px solid var(--line); }
-.cloud-ico { flex:0 0 auto; position:relative; overflow:hidden; width:44px;
-             height:44px; border-radius:8px; background:var(--line);
-             display:flex; align-items:center; justify-content:center;
-             font-size:17px; color:var(--muted); }
-.cloud-thumb { position:absolute; inset:0; width:100%; height:100%;
-               object-fit:cover; display:block; opacity:0;
-               transition:opacity var(--dur-med) ease; }
-.cloud-thumb.ready { opacity:1; }
-/* 缩略图未到位时的柔和骨架微光，加载完成或失败后立即撤掉 */
-.cloud-ico.loading::before { content:""; position:absolute; inset:0;
-  background:linear-gradient(100deg, transparent 18%,
-    color-mix(in srgb, var(--text) 9%, transparent) 50%, transparent 82%);
-  background-size:220% 100%; animation:shimmer 1.4s linear infinite; }
-@keyframes shimmer { from { background-position:220% 0; } to { background-position:-220% 0; } }
-.cloud-main { min-width:0; flex:1 1 auto; }
-.cloud-name { font-weight:600; word-break:break-all; }
-.cloud-sub { color:var(--muted); font-size:var(--fs-cap); margin-top:2px; }
-.cloud-empty { color:var(--muted); padding:18px 0; text-align:center; }
-.cloud-item { cursor:pointer; }
-.cloud-item:active { background:color-mix(in srgb, var(--primary) 8%, transparent); }
-/* 全屏查看器：点击云端条目后显示大图/视频 */
-.viewer { position:fixed; inset:0; z-index:80; display:flex; flex-direction:column;
-  background:rgba(0,0,0,.94); color:#fff; }
-.viewer[hidden] { display:none; }
-.viewer-bar { display:flex; align-items:center; gap:10px; padding:10px 14px;
-  padding-top:calc(10px + env(safe-area-inset-top)); flex:0 0 auto; }
-.viewer-title { flex:1; min-width:0; font-size:14px; white-space:nowrap;
-  overflow:hidden; text-overflow:ellipsis; }
-.viewer-btn { min-height:40px; min-width:44px; padding:0 12px; color:#fff;
-  border:1px solid rgba(255,255,255,.35); background:rgba(255,255,255,.08); }
-.viewer-stage { flex:1; min-height:0; display:flex; align-items:center;
-  justify-content:center; position:relative; padding:0 8px 8px; }
-.viewer-stage img, .viewer-stage video { max-width:100%; max-height:100%;
-  object-fit:contain; border-radius:6px; }
-.viewer-hint { color:rgba(255,255,255,.7); font-size:14px; text-align:center; padding:24px; }
-.viewer-nav { position:absolute; top:50%; transform:translateY(-50%);
-  min-width:48px; min-height:48px; font-size:22px;
-  background:rgba(0,0,0,.45); border:1px solid rgba(255,255,255,.3); color:#fff; border-radius:50%; }
-.viewer-prev { left:10px; }
-.viewer-next { right:10px; }
 button { display:inline-flex; align-items:center; justify-content:center;
   min-height:44px; padding:0 18px; font:inherit; font-size:var(--fs-body);
   font-weight:600; border-radius:var(--r-ctl); cursor:pointer;
@@ -1506,7 +1301,7 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 .divider { height:1px; background:var(--line); margin:var(--s3) 0 var(--s1); border:0; }
 
 /* 视图切换与空态：短暂淡入上浮，给切换一个明确但不喧宾夺主的反馈 */
-.view-enter, .cloud-empty { animation:viewIn var(--dur-med) var(--ease-std) both; }
+.view-enter { animation:viewIn var(--dur-med) var(--ease-std) both; }
 @keyframes viewIn { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
 
 /* 无障碍：尊重系统「减少动态效果」；不确定进度条改为静态可见状态 */
@@ -1589,34 +1384,11 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
     </div>
     <button type="button" class="danger" id="btn-stop" hidden
             style="width:100%; margin-top:8px">停止同步</button>
-    <button type="button" class="linkbtn" id="open-cloud">查看 iCloud 里的内容 ›</button>
     <p class="muted" id="gate-hint" hidden>请先登录 Apple 账号</p>
     <p id="message" role="status"></p>
 
     <h3 class="sub">上次结果</h3>
     <pre id="result-box" class="empty">尚无同步记录<br>登录后点击「同步一次」开始</pre>
-  </section>
-
-  <!-- ================= iCloud 内容 ================= -->
-  <section class="card view" id="view-cloud" hidden>
-    <h2 class="sec">iCloud 内容 <span class="badge" id="cloud-total">—</span></h2>
-    <div class="row" style="align-items:center; gap:8px">
-      <input id="cloud-search" placeholder="搜索文件名" style="margin-top:0">
-      <div style="flex:0 0 auto">
-        <button type="button" id="cloud-refresh" style="min-height:44px">刷新</button>
-      </div>
-    </div>
-    <div class="chips" id="cloud-filters">
-      <button type="button" class="chipbtn on" data-type="all">全部</button>
-      <button type="button" class="chipbtn" data-type="image">照片</button>
-      <button type="button" class="chipbtn" data-type="video">视频</button>
-    </div>
-    <div class="field-note">这里显示 iCloud 照片图库的清单（来自最近一次同步索引）；缩略图优先用本地文件、否则按需加载并缓存。点任意条目可全屏查看大图（按需加载，不改动原文件）。</div>
-    <p id="cloud-error" class="notice warn compact" hidden></p>
-    <div id="cloud-list" class="cloud-list"></div>
-    <div class="actions">
-      <button type="button" class="grow" id="cloud-more" hidden>加载更多</button>
-    </div>
   </section>
 
   <!-- ================= 同步设置 ================= -->
@@ -1789,8 +1561,6 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
 <nav class="tabbar">
   <button type="button" class="tab on" data-view="view-overview">
     <span class="ico">◎</span><span>概览</span></button>
-  <button type="button" class="tab" data-view="view-cloud">
-    <span class="ico">☁</span><span>云端</span></button>
   <button type="button" class="tab" data-view="view-settings">
     <span class="ico">⇅</span><span>同步设置</span></button>
   <button type="button" class="tab" data-view="view-logs">
@@ -1880,17 +1650,6 @@ input:-webkit-autofill, input:-webkit-autofill:hover, input:-webkit-autofill:foc
         </div>
       </div>
     </div>
-  </div>
-</div>
-<!-- 云端条目全屏查看器 -->
-<div id="cloud-viewer" class="viewer" hidden>
-  <div class="viewer-bar">
-    <span class="viewer-title" id="viewer-title"></span>
-    <button type="button" class="viewer-btn" id="viewer-close">关闭</button>
-  </div>
-  <div class="viewer-stage" id="viewer-stage">
-    <button type="button" class="viewer-nav viewer-prev" id="viewer-prev" title="上一张">‹</button>
-    <button type="button" class="viewer-nav viewer-next" id="viewer-next" title="下一张">›</button>
   </div>
 </div>
 <script>
@@ -2755,7 +2514,6 @@ function showView(wanted) {
     requestAnimationFrame(scrollLogsToLatest);
     setTimeout(scrollLogsToLatest, 80);
   }
-  if (wanted === "view-cloud") loadCloud(true);
 }
 
 document.querySelectorAll(".tab").forEach((tab) => {
@@ -2765,245 +2523,11 @@ document.querySelectorAll(".tab").forEach((tab) => {
 // 安卓物理返回键：先关登录弹层、再退回概览页，已在概览页才退出应用
 function androidBack() {
   if (!$("login-section").hidden) { closeLoginSheet(); return; }
-  if (!$("cloud-viewer").hidden) { closeViewer(); return; }
   if (currentView !== "view-overview") { showView("view-overview"); return; }
   if (typeof AndroidBridge !== "undefined" && AndroidBridge.appFinish) {
     AndroidBridge.appFinish();
   }
 }
-
-// ---- iCloud 内容清单（只读状态库 + 按需缩略图） --------------------
-const CLOUD_PAGE = 40;
-let cloudItems = [], cloudTotal = 0, cloudType = "all", cloudQuery = "";
-let cloudLoading = false, cloudError = "";
-
-// 缩略图串行队列：最多 2 个在途，避免一屏 40 个并发把本机服务和 iCloud 会话打满
-let thumbQueue = [], thumbActive = 0;
-function pumpThumbs() {
-  while (thumbActive < 2 && thumbQueue.length) {
-    const { img, ico, url } = thumbQueue.shift();
-    if (!img.isConnected) { if (ico) ico.classList.remove("loading"); continue; }
-    thumbActive++;
-    let done = false;
-    const finish = (remove) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      if (ico) ico.classList.remove("loading");
-      if (remove) img.remove();
-      else img.classList.add("ready");
-      thumbActive--;
-      pumpThumbs();
-    };
-    // 单张缩略图超时也要释放槽位，否则一次卡住会拖死整页预览
-    const timer = setTimeout(() => finish(true), 15000);
-    img.onload = () => finish(false);
-    img.onerror = () => finish(true);
-    img.src = url;
-  }
-}
-
-function cloudDate(v) {
-  if (!v) return "";
-  const d = new Date(v);
-  if (isNaN(d.getTime())) return String(v).slice(0, 10);
-  const p = n => String(n).padStart(2, "0");
-  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
-}
-
-function renderCloud() {
-  const list = $("cloud-list");
-  list.textContent = "";
-  const errBox = $("cloud-error");
-  errBox.hidden = !cloudError;
-  errBox.textContent = cloudError ? ("读取云端清单失败：" + cloudError + "（点「刷新」重试）") : "";
-  $("cloud-total").textContent = cloudTotal
-    ? (cloudItems.length + " / " + cloudTotal) : (cloudLoading ? "…" : "0");
-  if (!cloudItems.length) {
-    const empty = document.createElement("div");
-    empty.className = "cloud-empty";
-    const ready = statusData && statusData.remote_index && statusData.remote_index.initialized;
-    empty.textContent = cloudLoading ? "正在读取云端清单…"
-      : cloudError ? "暂时没有可显示的云端内容，请点「刷新」重试"
-      : (ready ? "没有符合条件的 iCloud 内容" : "还没有 iCloud 清单，请先登录并同步一次");
-    list.appendChild(empty);
-  }
-  for (let index = 0; index < cloudItems.length; index++) {
-    const item = cloudItems[index];
-    const row = document.createElement("div"); row.className = "cloud-item";
-    if (item.asset_id) {
-      row.title = "点击查看大图";
-      row.addEventListener("click", () => openViewer(index));
-    }
-    const ico = document.createElement("div"); ico.className = "cloud-ico";
-    const mark = document.createElement("span");
-    mark.textContent = item.media_type === "video" ? "▶" : "▧";
-    ico.appendChild(mark);
-    if (item.asset_id) {
-      const img = document.createElement("img");
-      img.className = "cloud-thumb";
-      img.alt = "";
-      img.decoding = "async";
-      ico.classList.add("loading");
-      thumbQueue.push({ img, ico, url: "/api/cloud/thumb?asset_id=" + encodeURIComponent(item.asset_id) });
-      ico.appendChild(img);
-    }
-    const main = document.createElement("div"); main.className = "cloud-main";
-    const name = document.createElement("div"); name.className = "cloud-name";
-    name.textContent = item.filename || item.asset_id || "(未命名)";
-    const sub = document.createElement("div"); sub.className = "cloud-sub";
-    const bits = [item.media_type === "video" ? "视频" : "照片"];
-    if (item.is_live) bits.push("实况");
-    if (item.size) bits.push(fmtBytes(item.size));
-    if (item.asset_date) bits.push(cloudDate(item.asset_date));
-    bits.push(item.status || "仅云端");
-    sub.textContent = bits.join(" · ");
-    main.append(name, sub);
-    row.append(ico, main);
-    list.appendChild(row);
-  }
-  $("cloud-more").hidden = cloudItems.length >= cloudTotal || !cloudItems.length;
-  pumpThumbs();
-}
-
-async function loadCloud(reset) {
-  if (cloudLoading) return;
-  cloudLoading = true;
-  cloudError = "";
-  thumbQueue = [];
-  if (reset) { cloudItems = []; cloudTotal = 0; }
-  renderCloud();
-  try {
-    const offset = reset ? 0 : cloudItems.length;
-    const params = "offset=" + offset + "&limit=" + CLOUD_PAGE
-      + "&type=" + encodeURIComponent(cloudType)
-      + "&q=" + encodeURIComponent((cloudQuery || "").trim());
-    const d = await call("/api/cloud?" + params, undefined, "GET", 20000);
-    cloudTotal = d.total || 0;
-    if (reset) cloudItems = d.items || [];
-    else cloudItems = cloudItems.concat(d.items || []);
-  } catch (e) {
-    cloudError = e.message;
-    msg("读取 iCloud 内容失败：" + e.message, "error");
-  } finally {
-    cloudLoading = false;
-    renderCloud();
-  }
-}
-
-// ---- 云端条目全屏查看器 -----------------------------------------------
-let viewerIndex = -1;
-let viewerTimer = null;
-function viewerItem() {
-  return viewerIndex >= 0 && viewerIndex < cloudItems.length ? cloudItems[viewerIndex] : null;
-}
-function renderViewer() {
-  const stage = $("viewer-stage");
-  const item = viewerItem();
-  if (!item) { closeViewer(); return; }
-  if (viewerTimer) { clearTimeout(viewerTimer); viewerTimer = null; }
-  $("viewer-title").textContent = item.filename || item.asset_id || "";
-  // 清掉上一条的媒体元素与提示，保留左右导航按钮
-  Array.from(stage.querySelectorAll("img, video, .viewer-hint")).forEach((el) => el.remove());
-  if (!item.asset_id) return;
-  const url = "/api/cloud/preview?asset_id=" + encodeURIComponent(item.asset_id);
-  const clearHint = () => {
-    const old = stage.querySelector(".viewer-hint");
-    if (old) old.remove();
-  };
-  showViewerHint("正在加载云端内容…");
-  let timedOut = false;
-  viewerTimer = setTimeout(() => {
-    timedOut = true;
-    showViewerHint("云端读取超时，请点「同步一次」下载到本地后用系统相册查看");
-  }, 25000);
-  if (item.media_type === "video") {
-    const video = document.createElement("video");
-    video.controls = true;
-    video.autoplay = false;
-    video.preload = "metadata";
-    video.onloadedmetadata = () => { if (viewerTimer) { clearTimeout(viewerTimer); viewerTimer = null; } clearHint(); };
-    video.onerror = () => {
-      if (timedOut) return;
-      if (viewerTimer) { clearTimeout(viewerTimer); viewerTimer = null; }
-      showViewerHint("视频无法在线播放，请点「同步一次」下载到本地后用系统相册查看");
-    };
-    video.src = url;
-    stage.insertBefore(video, $("viewer-prev"));
-  } else {
-    const img = document.createElement("img");
-    img.alt = "";
-    img.decoding = "async";
-    img.onload = () => { if (viewerTimer) { clearTimeout(viewerTimer); viewerTimer = null; } clearHint(); };
-    img.onerror = () => {
-      if (timedOut) return;
-      if (viewerTimer) { clearTimeout(viewerTimer); viewerTimer = null; }
-      showViewerHint("这张图片暂时无法加载，请稍后重试，或点「同步一次」下载到本地后查看");
-    };
-    img.src = url;
-    stage.insertBefore(img, $("viewer-prev"));
-  }
-}
-function showViewerHint(text) {
-  const stage = $("viewer-stage");
-  Array.from(stage.querySelectorAll("img, video, .viewer-hint")).forEach((el) => el.remove());
-  const hint = document.createElement("div");
-  hint.className = "viewer-hint";
-  hint.textContent = text;
-  stage.insertBefore(hint, $("viewer-prev"));
-}
-function openViewer(index) {
-  viewerIndex = index;
-  $("cloud-viewer").hidden = false;
-  renderViewer();
-}
-function closeViewer() {
-  if (viewerTimer) { clearTimeout(viewerTimer); viewerTimer = null; }
-  $("cloud-viewer").hidden = true;
-  const stage = $("viewer-stage");
-  const playing = stage.querySelector("video");
-  if (playing) { try { playing.pause(); } catch (e) { /* noop */ } }
-  Array.from(stage.querySelectorAll("img, video, .viewer-hint")).forEach((el) => el.remove());
-  viewerIndex = -1;
-}
-function viewerStep(delta) {
-  if (viewerIndex < 0) return;
-  const next = viewerIndex + delta;
-  if (next < 0 || next >= cloudItems.length) return;
-  viewerIndex = next;
-  renderViewer();
-}
-$("viewer-close").addEventListener("click", closeViewer);
-$("viewer-prev").addEventListener("click", () => viewerStep(-1));
-$("viewer-next").addEventListener("click", () => viewerStep(1));
-document.addEventListener("keydown", (e) => {
-  if ($("cloud-viewer").hidden) return;
-  if (e.key === "Escape") closeViewer();
-  else if (e.key === "ArrowLeft") viewerStep(-1);
-  else if (e.key === "ArrowRight") viewerStep(1);
-});
-$("viewer-stage").addEventListener("click", (e) => {
-  if (e.target === $("viewer-stage")) closeViewer();
-});
-
-$("open-cloud").addEventListener("click", () => showView("view-cloud"));
-$("cloud-refresh").addEventListener("click", () => loadCloud(true));
-$("cloud-more").addEventListener("click", () => loadCloud(false));
-let cloudSearchTimer = null;
-$("cloud-search").addEventListener("input", () => {
-  cloudQuery = $("cloud-search").value;
-  clearTimeout(cloudSearchTimer);
-  cloudSearchTimer = setTimeout(() => loadCloud(true), 350);
-});
-document.querySelectorAll("#cloud-filters .chipbtn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    cloudType = btn.dataset.type || "all";
-    document.querySelectorAll("#cloud-filters .chipbtn").forEach((other) => {
-      other.classList.toggle("on", other === btn);
-    });
-    loadCloud(true);
-  });
-});
 
 // 会话过期：主动提示并一键重新登录
 $("restricted-retry").addEventListener("click", () => {
